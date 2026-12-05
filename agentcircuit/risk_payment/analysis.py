@@ -46,6 +46,43 @@ ANALYSIS_PROMPT = (
 )
 
 
+def steps_from_messages(messages: Any, *, max_chars: int = 600) -> list[dict[str, Any]]:
+    """Thought/action/observation steps rebuilt from a LangGraph chat history, bounded in size."""
+    import json
+
+    if not isinstance(messages, list):
+        return []
+    results = {m.get("tool_call_id"): str(m.get("content", ""))
+               for m in messages if isinstance(m, dict) and m.get("role") == "tool"}
+    steps: list[dict[str, Any]] = []
+    for m in messages:
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function", {})
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except ValueError:
+                args = {"raw": str(fn.get("arguments"))[:200]}
+            steps.append({"step": len(steps) + 1, "thought": str(m.get("content") or "")[:max_chars],
+                          "tool": str(fn.get("name", ""))[:64], "args": args,
+                          "observation": results.get(c.get("id"), "")[:max_chars]})
+    return steps
+
+
+TRACE_FIELDS = ("event_type", "component", "decision", "reason_code", "reason", "attempt", "recorded_at_ns")
+TRACE_DATA_FIELDS = ("node", "step", "tool", "evidence_ids", "model", "tool_calls_requested",
+                     "validation_errors", "error", "recommendation", "verified_patterns")
+
+
+def trace_event(e: dict[str, Any]) -> dict[str, Any]:
+    """One audit event, trimmed to what the trace view shows (data is already redacted by emit)."""
+    out = {k: e.get(k) for k in TRACE_FIELDS}
+    data = e.get("data") or {}
+    out["data"] = {k: data[k] for k in TRACE_DATA_FIELDS if k in data}
+    return out
+
+
 class AnalysisError(ValueError):
     pass
 
@@ -61,9 +98,9 @@ def _build_investigator(repository: Any, clock: Callable[[], datetime], model: s
     if model == "deepseek":
         import os
 
-        name = os.environ.get("LLM_MODEL")
+        name = os.environ.get("RISK_LLM_MODEL")
         if not name:
-            raise AnalysisError("deepseek needs LLM_MODEL in .env")
+            raise AnalysisError("deepseek needs RISK_LLM_MODEL in .env")
         provider: Any = LiteLLMProvider(name, max_tokens=1200)
     elif model == "mock":
         provider = MockModelProvider()
@@ -121,11 +158,15 @@ def run_analysis(
         context["payment_id"] = target_id
     elif target_kind == "account":
         context["account_id"] = target_id
-    state = investigator.run(
-        run_id=run_id, investigation_id=investigation_id,
-        payment_id=target_id if target_kind == "payment" else "",
-        context=context, mode="analysis", attempt=1, trace_id=investigation_id,
-    )
+    from agentcircuit.shared.observability import capture_events
+
+    with capture_events() as captured:  # keep this analysis' audit events as its trace
+        state = investigator.run(
+            run_id=run_id, investigation_id=investigation_id,
+            payment_id=target_id if target_kind == "payment" else "",
+            context=context, mode="analysis", attempt=1, trace_id=investigation_id,
+        )
+    trace = [trace_event(e) for e in captured if e.get("investigation_id") == investigation_id][:200]
 
     status = state.get("status") or "INCOMPLETE"
 
@@ -134,7 +175,12 @@ def run_analysis(
         doc.update(status=status, report=state.get("report"),
                    validation_errors=list(state.get("validation_errors", [])),
                    stop_reason=state.get("stop_reason") or "", closed_at=iso(clock()),
-                   steps=state["steps"] if isinstance(state.get("steps"), list) else [])  # LangGraph's "steps" is a counter
+                   report_raw=str(state.get("report_raw") or "")[:4000] if not state.get("report") else "",
+                   steps=state["steps"] if isinstance(state.get("steps"), list)
+                   else steps_from_messages(state.get("messages")),  # LangGraph's "steps" is a counter
+                   context=state.get("context") or context, prompt=ANALYSIS_PROMPT, trace=trace,
+                   engine=getattr(investigator, "model", None) if model == "dspy"
+                   else getattr(getattr(investigator, "model", None), "name", model))
         uow.put("investigations", investigation_id, doc)
 
     repository.atomic(run_id, _close)

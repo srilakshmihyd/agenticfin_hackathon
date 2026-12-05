@@ -71,9 +71,9 @@ class SimConfig:
     dispute_latency_s: float = 20.0  # real seconds the stub dispute desk takes per decision
     dispute_timeout_s: float = 180.0
     verbose: bool = True
-    db: str = "memory"  # memory | mongodb (MONGODB_URI, MONGODB_DATABASE)
+    db: str = "memory"  # memory | mongodb (RISK_MONGODB_URI, RISK_MONGODB_DATABASE)
     # Own database by default, so simulator runs never land in the risk team's working
-    # database (MONGODB_DATABASE). Same cluster, same MONGODB_URI.
+    # database (RISK_MONGODB_DATABASE). Same cluster, same RISK_MONGODB_URI.
     mongo_database: str = "agentcircuit_sim"
 
 
@@ -102,9 +102,9 @@ class Simulation:
         if cfg.db == "mongodb":
             from agentcircuit.shared.database import create_repository
 
-            os.environ["MONGODB_DATABASE"] = cfg.mongo_database
+            os.environ["RISK_MONGODB_DATABASE"] = cfg.mongo_database
             self.repo = create_repository("mongodb")  # refuses standalone servers; never falls back to memory
-            self.store = MongoSimStore(self.repo._client, os.environ["MONGODB_DATABASE"], cfg.run_id)
+            self.store = MongoSimStore(self.repo._client, os.environ["RISK_MONGODB_DATABASE"], cfg.run_id)
         elif cfg.db == "memory":
             self.repo = InMemoryRepository()
         else:

@@ -5,7 +5,7 @@
   Arbitrary URL fetch is not exposed.
 - Results are UNVERIFIED and are never used for enforcement.
 - Live status: UNVERIFIED. This client has not been exercised against the
-  live Nimble API. Set NIMBLE_API_URL and NIMBLE_API_KEY to use it.
+  live Nimble API. Set RISK_NIMBLE_API_URL and RISK_NIMBLE_API_KEY to use it.
 
 Monk and Cognee are not integrated. Their entry points raise
 IntegrationUnavailable explicitly instead of pretending to work.
@@ -34,12 +34,12 @@ def lookup_public_name(name: str, *, timeout_s: float = 10.0) -> dict[str, Any]:
 
     if not _NAME_RE.match(name or ""):
         raise ToolError("name contains unsupported characters")
-    base = os.environ.get("NIMBLE_API_URL")
-    key = os.environ.get("NIMBLE_API_KEY")
+    base = os.environ.get("RISK_NIMBLE_API_URL")
+    key = os.environ.get("RISK_NIMBLE_API_KEY")
     if not base or not key:
-        raise ToolError("Nimble is not configured (NIMBLE_API_URL / NIMBLE_API_KEY)")
+        raise ToolError("Nimble is not configured (RISK_NIMBLE_API_URL / RISK_NIMBLE_API_KEY)")
     if not base.startswith("https://"):
-        raise ToolError("NIMBLE_API_URL must be https")
+        raise ToolError("RISK_NIMBLE_API_URL must be https")
     url = base.rstrip("/") + "?" + urllib.parse.urlencode({"query": f'"{name}"', "num_results": MAX_RESULTS})
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}", "Accept": "application/json"})
     try:

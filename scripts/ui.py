@@ -3,7 +3,7 @@
     python scripts/ui.py            # then open http://127.0.0.1:9000
 
 The page is read-only. It never runs the demo, the pipeline, or a model. With
-MONGODB_URI and MONGODB_DATABASE set it reads the live data from MongoDB: payments,
+RISK_MONGODB_URI and RISK_MONGODB_DATABASE set it reads the live data from MongoDB: payments,
 traces and investigations come from sim_event_log and the Database tab from the run's
 collections. The run shown is AGENTCIRCUIT_RUN_ID if set, else the newest run in
 simulation_runs. Use --memory to read the local JSONL audit log instead.
@@ -52,11 +52,11 @@ _write_lock = threading.Lock()
 
 
 def mongo_configured() -> bool:
-    return bool(not FORCE_MEMORY and os.environ.get("MONGODB_URI") and os.environ.get("MONGODB_DATABASE"))
+    return bool(not FORCE_MEMORY and os.environ.get("RISK_MONGODB_URI") and os.environ.get("RISK_MONGODB_DATABASE"))
 
 
 def get_mongo_repo():
-    """One read-only-by-use connection to MONGODB_DATABASE, created on first use."""
+    """One read-only-by-use connection to RISK_MONGODB_DATABASE, created on first use."""
     global _mongo_repo
     with _mongo_lock:
         if _mongo_repo is None:
@@ -68,7 +68,7 @@ def get_mongo_repo():
             # Built directly so this process's environment is never modified.
             client = create_mongo_client(_mongo_uri())
             check_topology(client)
-            _mongo_repo = MongoRepository(client, os.environ["MONGODB_DATABASE"])
+            _mongo_repo = MongoRepository(client, os.environ["RISK_MONGODB_DATABASE"])
         return _mongo_repo
 
 def admin_ok(token: str) -> tuple[bool, str]:
@@ -89,10 +89,10 @@ def do_analyze(path: Path, body: dict) -> dict:
     from agentcircuit.risk_payment.gateway import AuthorizationError, Caller
 
     if not mongo_configured():
-        return {"ok": False, "error": "analysis needs MongoDB (MONGODB_URI and MONGODB_DATABASE)"}
+        return {"ok": False, "error": "analysis needs MongoDB (RISK_MONGODB_URI and RISK_MONGODB_DATABASE)"}
     model = str(body.get("model", "mock"))
-    if model == "dspy" and not (os.environ.get("DSPY_MODEL") or os.environ.get("LLM_MODEL")):
-        return {"ok": False, "error": "dspy needs DSPY_MODEL or LLM_MODEL in .env"}
+    if model == "dspy" and not (os.environ.get("RISK_DSPY_MODEL") or os.environ.get("RISK_LLM_MODEL")):
+        return {"ok": False, "error": "dspy needs RISK_DSPY_MODEL or RISK_LLM_MODEL in .env"}
     try:
         run = resolve_run(path)
         out = run_analysis(
@@ -139,14 +139,38 @@ def do_action(path: Path, body: dict) -> dict:
         return {"ok": False, "error": "action failed: " + type(exc).__name__}
 
 
+# Ready-made analyses for simulation_2 (run sim2-town-200). The investigator cannot see the
+# simulator's ground truth, so these test whether it finds the laundering ring on its own.
+SCENARIOS = [
+    {"name": "1. Who is the hub? (whole run)", "kind": "run", "target": "",
+     "description": "Money seems to concentrate in one account and then leave again in large round amounts. "
+                    "Find the hub account, the accounts feeding it, and whether funds come back in a loop."},
+    {"name": "2. Smurfing into acct-cass (account)", "kind": "account", "target": "acct-cass",
+     "description": "Several small depositors each received cash, then forwarded almost the same amount to "
+                    "acct-cass within minutes. Is this structuring/fan-in, and which accounts are involved?"},
+    {"name": "3. Approved, but should it be? (payment)", "kind": "payment", "target": "pay-d2a15bcbe6b13dd761d0",
+     "description": "This $1,600 payout from acct-cass to acct-vince was APPROVED while five identical payouts "
+                    "the same hour were HELD. Was approving it a miss? Earlier vince also sent money to cass."},
+    {"name": "4. Same person, two accounts? (question)", "kind": "question", "target": "",
+     "description": "Assume acct-jade and acct-cass belong to the same person. Which held or approved payments "
+                    "would then be self-transfers, and does that change any recommendation?"},
+]
+
 CODE_FILES = {
     "DSPy investigator": "agentcircuit/risk_payment/dspy_investigator.py",
     "Admin analysis": "agentcircuit/risk_payment/analysis.py",
+    "LangGraph investigator": "agentcircuit/risk_payment/workflow.py",
+    "Hold-queue worker": "agentcircuit/risk_payment/worker.py",
+    "Detectors": "agentcircuit/risk_payment/detectors.py",
     "Tools": "agentcircuit/risk_payment/tools/registry.py",
     "Tool config": "agentcircuit/risk_payment/tools/tools.toml",
     "Report validation": "agentcircuit/risk_payment/reports.py",
     "Shared memory (Cognee)": "agentcircuit/shared/memory.py",
 }
+
+
+def build_scenarios() -> dict:
+    return {"scenarios": SCENARIOS}
 
 
 def build_code(name: str) -> dict:
@@ -275,6 +299,9 @@ PAGE = """<!doctype html>
   .formrow input, .formrow select { max-width:100%; min-width:0; padding:7px 9px; font:inherit; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--ink) }
   img, pre, table { max-width:100% }
   td, th { overflow-wrap:anywhere }
+  td.expand { background:var(--bg); padding:10px 14px; border-left:3px solid var(--ink) }
+  .invdetail > * { margin:6px 0 }
+  tr.row { cursor:pointer }
   textarea { width:100%; min-height:90px; resize:vertical; font:inherit; padding:9px 10px;
              color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px }
   @media (max-width:720px) {
@@ -305,12 +332,14 @@ PAGE = """<!doctype html>
 </main>
 <main id="view-inv" hidden>
   <section class="card"><h2>New analysis (admin)</h2>
+    <div class="formrow"><select id="ascen" title="Pre-built scenario"><option value="">Scenario (optional)...</option></select>
+      <span class="mute">fills the form; pick an engine and press Analyze</span></div>
     <div class="formrow">
       <select id="akind" title="What to analyze">
         <option value="payment">A payment</option><option value="account">An account</option>
         <option value="question">A question</option><option value="run">The whole run</option></select>
       <input id="atarget" placeholder="payment or account id" style="flex:1 1 200px">
-      <select id="amodel" title="Investigation engine"><option value="dspy">DSPy ReAct (live)</option><option value="deepseek">LangGraph + DeepSeek (live)</option><option value="mock">LangGraph + mock (offline)</option></select>
+      <select id="amodel" title="Investigation engine"><option value="dspy">DSPy ReAct (OpenAI, live)</option><option value="deepseek">LangGraph (OpenAI, live)</option><option value="mock">LangGraph + mock (offline)</option></select>
       <input id="atoken" type="password" placeholder="admin token" style="flex:0 1 150px" autocomplete="off">
       <button id="analyze">Analyze</button><span class="mute" id="amsg"></span>
     </div>
@@ -352,6 +381,14 @@ async function adminPost(url, body) {
   const r = await fetch(url, {method: "POST", headers: {"X-Admin-Token": $("atoken").value, "Content-Type": "application/json"}, body: JSON.stringify(body)});
   return r.json();
 }
+fetch("/api/scenarios").then(r => r.json()).then(d => {
+  window.SCEN = d.scenarios;
+  d.scenarios.forEach((x, n) => $("ascen").append(el("option", {value: String(n), textContent: x.name})));
+});
+$("ascen").onchange = () => {
+  const x = (window.SCEN || [])[+$("ascen").value]; if (!$("ascen").value || !x) return;
+  $("akind").value = x.kind; $("atarget").value = x.target; $("description").value = x.description; $("akind").onchange();
+};
 $("akind").onchange = () => { const k = $("akind").value; $("atarget").disabled = !(k === "payment" || k === "account"); };
 $("analyze").onclick = async () => {
   $("analyze").disabled = true; $("amsg").textContent = "Analyzing...";
@@ -405,30 +442,85 @@ async function loadInvestigations() {
   const banner = el("div", {class: "mute", textContent: d.live
     ? "LIVE from MongoDB database " + d.database + " | run " + d.run_id + " | read-only"
     : "From the audit log (in-memory run)"});
-  const detail = d.investigations.filter(i => i.summary).map(i => el("details", {},
-    el("summary", {textContent: (i.kind === "ADMIN_ANALYSIS" ? "[admin " + i.target_kind + "] " : "") + (i.transaction_id || "").slice(0, 18) + ": " + (i.recommendation || "") + " | " + i.evidence.length + " evidence"}),
-    el("p", {textContent: i.summary}),
+  const detail = d.investigations.map(i => { const x = el("div", {class: "invdetail"},
+    el("b", {textContent: (i.kind === "ADMIN_ANALYSIS" ? "[admin " + i.target_kind + "] " : "") + (i.transaction_id || "").slice(0, 18) + ": " + (i.recommendation || i.status || "") + " | " + i.evidence.length + " evidence"}),
+    el("p", {textContent: i.summary || ("No report. " + (i.stop_reason || ""))}),
     i.description ? el("p", {class: "mute", textContent: "Admin description: " + i.description}) : "",
-    i.steps && i.steps.length ? el("div", {}, el("h3", {textContent: "Steps (" + (i.model || "") + ")"}),
+    el("p", {class: "mute", textContent: "Engine: " + (i.engine || i.model || "?") + (i.opened_at ? " | " + i.opened_at.slice(11, 19) + " -> " + (i.closed_at || "").slice(11, 19) : "") + " | status " + (i.status || "")}),
+    i.prompt ? el("details", {}, el("summary", {textContent: "1. Program: instructions the model ran with"}),
+      el("pre", {class: "code", textContent: i.prompt})) : "",
+    i.context ? el("details", {}, el("summary", {textContent: "2. Input: context passed to the investigator"}),
+      el("pre", {class: "code", textContent: JSON.stringify(i.context, null, 2)})) : "",
+    i.steps && i.steps.length ? el("div", {}, el("h3", {textContent: "3. Step by step (" + (i.model || "") + ", " + i.steps.length + " steps)"}),
       el("ol", {}, ...i.steps.map(s => el("li", {},
         el("div", {textContent: (s.correction ? "[correction] " : "") + "Thought: " + s.thought}),
         el("div", {class: "mono", textContent: "Action: " + s.tool + "(" + JSON.stringify(s.args) + ")"}),
         el("div", {class: "mono mute", textContent: "Observation: " + s.observation}))))) : "",
     i.kind === "ADMIN_ANALYSIS" && i.target_kind === "payment" ? el("button", {class: "ghost", textContent: "Reject held payment", onclick: () => act("reject_payment", i.target_id, i.investigation_id)}) : "",
     i.kind === "ADMIN_ANALYSIS" && i.target_kind === "account" ? el("button", {class: "ghost", textContent: "Restrict account", onclick: () => act("restrict_account", i.target_id, i.investigation_id)}) : "",
-    el("ul", {}, ...i.findings.map(f => el("li", {textContent: f.pattern + ": " + (f.statement || "") + "  [" + f.policy_ids.join(", ") + "]"}))),
-    i.validation_errors.length ? el("p", {class: "mute", textContent: "validation errors: " + i.validation_errors.join("; ")}) : ""));
+    el("ul", {}, ...(i.findings || []).map(f => el("li", {textContent: f.pattern + ": " + (f.statement || "") + "  [" + f.policy_ids.join(", ") + "]"}))),
+    i.validation_errors.length ? el("p", {class: "mute", textContent: "validation errors: " + i.validation_errors.join("; ")}) : "",
+    i.report ? el("details", {}, el("summary", {textContent: "4. Output: validated report JSON"}),
+      el("pre", {class: "code", textContent: JSON.stringify(i.report, null, 2)})) : "",
+    i.report_raw && !i.summary ? el("pre", {class: "code", textContent: "Raw model output (failed validation):\\n" + i.report_raw}) : "",
+    invExtras(i)); return x; });
   const head = el("tr", {}, ...["Target", "Tools called", "Report", "Recommendation", "Enforcement", "Verified patterns"].map(h =>
     el("th", {textContent: h})));
-  const rows = d.investigations.map(i => el("tr", {},
-    el("td", {class: "mono", textContent: (i.kind === "ADMIN_ANALYSIS" ? i.target_kind + ": " : "") + (i.transaction_id || "").slice(0, 18)}),
-    el("td", {class: "mute", textContent: i.live_tools_note || i.tools.map(t => t.tool + (t.decision === "COMPLETED" ? "" : " (" + t.decision + ")")).join(", ")}),
-    el("td", {}, el("span", {class: "tag " + (i.status === "COMPLETE" ? "APPROVED" : ""), textContent: i.status || "NONE"})),
-    el("td", {textContent: i.recommendation || ""}),
-    el("td", {}, el("span", {class: "tag " + (i.enforcement === "REJECT" ? "REJECTED" : "HELD"), textContent: i.enforcement || ""}),
-       el("span", {class: "mute", textContent: "  " + (i.enforcement_reason || "")})),
-    el("td", {class: "mono", textContent: (i.verified_patterns || []).join(", ")})));
-  $("invs").replaceChildren(banner, el("div", {style: "overflow:auto"}, el("table", {}, el("thead", {}, head), el("tbody", {}, ...rows))), ...detail);
+  const rows = d.investigations.flatMap((i, n) => {
+    const more = el("tr", {hidden: true}, el("td", {colSpan: 6, class: "expand"}, detail[n]));
+    const main = el("tr", {class: "row", title: "Click to expand: program, input, steps, output, code and trace",
+      onclick: () => { more.hidden = !more.hidden; main.classList.toggle("sel", !more.hidden); mark.textContent = more.hidden ? "\u25B8 " : "\u25BE "; }});
+    const mark = el("span", {textContent: "\u25B8 "});
+    main.append(
+      el("td", {class: "mono"}, mark, (i.kind === "ADMIN_ANALYSIS" ? i.target_kind + ": " : "") + (i.transaction_id || "").slice(0, 18)),
+      el("td", {class: "mute", textContent: i.live_tools_note || i.tools.map(t => t.tool + (t.decision === "COMPLETED" ? "" : " (" + t.decision + ")")).join(", ")}),
+      el("td", {}, el("span", {class: "tag " + (i.status === "COMPLETE" ? "APPROVED" : ""), textContent: i.status || "NONE"})),
+      el("td", {textContent: i.recommendation || ""}),
+      el("td", {}, el("span", {class: "tag " + (i.enforcement === "REJECT" ? "REJECTED" : "HELD"), textContent: i.enforcement || ""}),
+         el("span", {class: "mute", textContent: "  " + (i.enforcement_reason || "")})),
+      el("td", {class: "mono", textContent: (i.verified_patterns || []).join(", ")}));
+    return [main, more];
+  });
+  const hint = el("div", {class: "mute", textContent: "Click a row to expand it in place: 1 Program, 2 Input, 3 Steps, 4 Output, 5 Code, 6 Trace."});
+  $("invs").replaceChildren(banner, hint, el("div", {style: "overflow:auto"}, el("table", {}, el("thead", {}, head), el("tbody", {}, ...rows))));
+}
+
+// Which source files ran for an investigation: the engine, then what every engine shares.
+function invCode(i) {
+  const engine = i.model === "dspy" ? "DSPy investigator" : "LangGraph investigator";
+  const entry = i.kind === "ADMIN_ANALYSIS" ? "Admin analysis" : "Hold-queue worker";
+  return [entry, engine, "Tools", "Tool config", "Report validation"].concat(i.kind === "ADMIN_ANALYSIS" ? [] : ["Detectors"]);
+}
+function invExtras(i) {
+  const codeBox = el("div"), traceBox = el("div");
+  const codeSel = el("select", {}, ...invCode(i).map(f => el("option", {value: f, textContent: f})));
+  const showCode = async () => {
+    const d = await (await fetch("/api/code?file=" + encodeURIComponent(codeSel.value))).json();
+    codeBox.replaceChildren(el("div", {class: "mute", textContent: d.error || (d.path + " | " + d.lines + " lines")}),
+      el("pre", {class: "code", textContent: d.error ? "" : d.code.split("\\n").map((l, n) => String(n + 1).padStart(4) + "  " + l).join("\\n")}));
+  };
+  codeSel.onchange = showCode;
+  const code = el("details", {}, el("summary", {textContent: "5. Code: the source this investigation ran"}),
+    el("div", {class: "formrow"}, codeSel, el("span", {class: "mute", textContent: "read-only"})), codeBox);
+  code.ontoggle = () => { if (code.open && !codeBox.childNodes.length) showCode(); };
+  const trace = el("details", {}, el("summary", {textContent: "6. Trace: audit events for " + i.investigation_id}), traceBox);
+  trace.ontoggle = async () => {
+    if (!trace.open || traceBox.childNodes.length) return;
+    traceBox.textContent = "Loading...";
+    const t = await (await fetch("/api/inv_trace?id=" + encodeURIComponent(i.investigation_id))).json();
+    if (t.error || !t.events.length) { traceBox.replaceChildren(el("div", {class: "mute", textContent: t.error || "No trace events recorded for this investigation (analyses before this change did not keep one)."})); return; }
+    traceBox.replaceChildren(el("div", {class: "mute", textContent: t.events.length + " events | source: " + t.source}),
+      el("div", {style: "overflow:auto"}, el("table", {},
+        el("thead", {}, el("tr", {}, ...["+ms", "Event", "Component", "Decision", "Reason", "Details"].map(h => el("th", {textContent: h})))),
+        el("tbody", {}, ...t.events.map(e => el("tr", {},
+          el("td", {class: "num mono", textContent: e.t_ms == null ? "" : String(e.t_ms)}),
+          el("td", {class: "mono", textContent: e.event_type}),
+          el("td", {class: "mute", textContent: e.component || ""}),
+          el("td", {}, el("span", {class: "tag " + (["APPROVED","REJECTED","HELD"].includes(e.decision) ? e.decision : ""), textContent: e.decision || ""})),
+          el("td", {class: "mute", textContent: (e.reason_code || "") + (e.reason ? ": " + e.reason : "")}),
+          el("td", {class: "mono", textContent: JSON.stringify(e.data || {})})))))));
+  };
+  return el("div", {}, code, trace);
 }
 
 async function showTrace(id) {
@@ -570,6 +662,37 @@ def build_state(path: Path) -> dict:
     return {"checks": checks, "stats": stats, "transactions": rows}
 
 
+def build_investigation_trace(path: Path, investigation_id: str) -> dict:
+    """Audit trace of one investigation (read-only). Admin analyses store their own trace;
+    worker investigations are read from the run's event log by investigation id."""
+    from agentcircuit.risk_payment.analysis import trace_event
+
+    if not investigation_id or len(investigation_id) > 80:
+        return {"error": "bad investigation id", "events": []}
+    events: list = []
+    source = "event log"
+    if mongo_configured():
+        try:
+            run = resolve_run(path)
+            db = get_mongo_repo()._db
+            doc = db["investigations"].find_one({"simulation_run_id": run, "record_id": investigation_id})
+            if doc and doc["data"].get("trace"):
+                events, source = doc["data"]["trace"], "stored with the analysis"
+            else:
+                events = [trace_event(e) for e in db["sim_event_log"].find(
+                    {"run_id": run, "investigation_id": investigation_id}, {"_id": 0}).limit(500)]
+        except Exception as exc:
+            return {"error": "live MongoDB read failed: " + type(exc).__name__, "events": []}
+    else:
+        events = [trace_event(e) for e in load_events(path) if e.get("investigation_id") == investigation_id]
+    events.sort(key=lambda e: e.get("recorded_at_ns") or 0)
+    t0 = events[0].get("recorded_at_ns") if events and events[0].get("recorded_at_ns") else None
+    for e in events:
+        ns = e.get("recorded_at_ns")
+        e["t_ms"] = round((ns - t0) / 1e6) if t0 and ns else None
+    return {"investigation_id": investigation_id, "source": source, "events": events}
+
+
 def build_trace(path: Path, transaction_id: str) -> dict:
     events = [e for e in load_events(path) if e.get("transaction_id") == transaction_id]
     events.sort(key=lambda e: (e["recorded_at_ns"], e["pid"], e["seq"]))
@@ -628,7 +751,10 @@ def build_investigations_db(path: Path) -> Optional[dict]:
                 "target_id": inv.get("target_id") or inv.get("payment_id", ""), "description": inv.get("description", ""),
                 "status": inv.get("status"), "recommendation": report.get("recommendation"),
                 "summary": report.get("summary"), "findings": report.get("findings", []),
-                "validation_errors": inv.get("validation_errors", []),
+                "validation_errors": inv.get("validation_errors", []), "stop_reason": inv.get("stop_reason", ""),
+                "report_raw": str(inv.get("report_raw") or "")[:1500],
+                "context": inv.get("context"), "prompt": inv.get("prompt", ""), "engine": inv.get("engine", ""),
+                "report": inv.get("report"), "opened_at": inv.get("opened_at"), "closed_at": inv.get("closed_at"),
                 "enforcement": enf.get("action"), "enforcement_reason": enf.get("reason"),
                 "verified_patterns": enf.get("verified_patterns", []),
                 "evidence": [{"id": e, "source": evidence[e].get("source"), "status": evidence[e].get("status"),
@@ -706,12 +832,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json(build_state(self.log_path))
         elif url.path == "/api/code":
             self._json(build_code(parse_qs(url.query).get("file", [""])[0]))
+        elif url.path == "/api/scenarios":
+            self._json(build_scenarios())
         elif url.path == "/api/memory":
             self._json(build_memory(self.log_path))
         elif url.path == "/api/db":
             self._json(build_db(self.log_path))
         elif url.path == "/api/investigations":
             self._json(build_investigations(self.log_path))
+        elif url.path == "/api/inv_trace":
+            self._json(build_investigation_trace(self.log_path, parse_qs(url.query).get("id", [""])[0]))
         elif url.path == "/api/trace":
             tid = parse_qs(url.query).get("transaction_id", [""])[0]
             self._json(build_trace(self.log_path, tid))

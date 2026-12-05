@@ -1,8 +1,8 @@
 """Live held-payment investigation against MongoDB and a real model.
 
 Skipped unless AGENTCIRCUIT_LIVE_MONGODB=1 and AGENTCIRCUIT_LIVE_LLM=1 are set.
-It writes records to MONGODB_DATABASE under a unique run ID and deletes them
-afterwards. It sends a small prompt to the model configured in LLM_MODEL.
+It writes records to RISK_MONGODB_DATABASE under a unique run ID and deletes them
+afterwards. It sends a small prompt to the model configured in RISK_LLM_MODEL.
 
 The model's output is advisory. The assertions check the deterministic rules:
 a held payment is never approved, moves no money without AML-002, and every
@@ -36,8 +36,8 @@ NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
 
 @pytest.fixture
 def repo():
-    if not os.environ.get("MONGODB_DATABASE"):
-        pytest.fail("MONGODB_DATABASE must be set")
+    if not os.environ.get("RISK_MONGODB_DATABASE"):
+        pytest.fail("RISK_MONGODB_DATABASE must be set")
     repository = create_repository("mongodb")
     yield repository
     repository._client.close()
@@ -79,7 +79,7 @@ def test_held_payment_investigated_live(repo, run_id):
 
     investigator = Investigator(
         repository=repo,
-        model=LiteLLMProvider(os.environ["LLM_MODEL"], max_tokens=800),
+        model=LiteLLMProvider(os.environ["RISK_LLM_MODEL"], max_tokens=800),
         registry=ToolRegistry.load(),
         checkpointer=create_checkpointer("memory"),
         budget=Budget(max_model_calls=4, max_tool_calls=6),
@@ -148,7 +148,7 @@ def test_two_pattern_hold_rejected_live(repo, run_id):
     with repo.read(run_id) as uow:
         before = {a: uow.get("accounts", a)["balance_cents"] for a in ("a", "b", "c")}
     investigator = Investigator(
-        repository=repo, model=LiteLLMProvider(os.environ["LLM_MODEL"], max_tokens=800),
+        repository=repo, model=LiteLLMProvider(os.environ["RISK_LLM_MODEL"], max_tokens=800),
         registry=ToolRegistry.load(), checkpointer=create_checkpointer("memory"),
         budget=Budget(max_model_calls=6, max_tool_calls=8), clock=clock,
     )

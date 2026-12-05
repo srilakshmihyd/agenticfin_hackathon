@@ -6,8 +6,8 @@
 - Scope: one Cognee dataset per run (``run_<run_id>``). Search never crosses runs.
 - Trust: memory is derived text, so recalled results are UNVERIFIED advisory evidence. They
   never count toward enforcement (reports.decide_enforcement only counts VERIFIED INTERNAL).
-- Config: OPENAI_KEY + OPENAI_LLM_MODEL for graph building; local fastembed embeddings.
-  Off unless COGNEE_ENABLED=true and a key is set. Redacted audit text only, never raw prompts.
+- Config: RISK_OPENAI_KEY + RISK_OPENAI_LLM_MODEL for graph building; local fastembed embeddings.
+  Off unless RISK_COGNEE_ENABLED=true and a key is set. Redacted audit text only, never raw prompts.
 """
 
 from __future__ import annotations
@@ -66,17 +66,17 @@ class _CogneeBackend:
         import cognee
 
         self.cognee = cognee
-        key = os.environ.get("OPENAI_KEY") or ""
+        key = os.environ.get("RISK_OPENAI_KEY") or ""
         cognee.config.set_llm_config({
-            "llm_provider": "openai", "llm_model": os.environ.get("OPENAI_LLM_MODEL", "gpt-4o-mini"),
+            "llm_provider": "openai", "llm_model": os.environ.get("RISK_OPENAI_LLM_MODEL", "gpt-4o-mini"),
             "llm_api_key": key,
         })
         cognee.config.set_embedding_config({
-            "embedding_provider": os.environ.get("EMBEDDING_PROVIDER", "fastembed"),
-            "embedding_model": os.environ.get("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5"),
-            "embedding_dimensions": int(os.environ.get("EMBEDDING_DIMENSIONS", "384")),
+            "embedding_provider": os.environ.get("RISK_EMBEDDING_PROVIDER", "fastembed"),
+            "embedding_model": os.environ.get("RISK_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5"),
+            "embedding_dimensions": int(os.environ.get("RISK_EMBEDDING_DIMENSIONS", "384")),
         })
-        root = os.environ.get("COGNEE_SYSTEM_ROOT")
+        root = os.environ.get("RISK_COGNEE_SYSTEM_ROOT")
         if root:
             cognee.config.system_root_directory(root)
             cognee.config.data_root_directory(root + "/data")
@@ -201,7 +201,7 @@ _init_lock = threading.Lock()
 
 
 def enabled() -> bool:
-    return os.environ.get("COGNEE_ENABLED", "").lower() == "true" and bool(os.environ.get("OPENAI_KEY"))
+    return os.environ.get("RISK_COGNEE_ENABLED", "").lower() == "true" and bool(os.environ.get("RISK_OPENAI_KEY"))
 
 
 def get_memory() -> Optional[SharedMemory]:
@@ -233,6 +233,6 @@ def status() -> dict[str, Any]:
     m = _memory
     if m is not None:
         return m.status()
-    why = ("COGNEE_ENABLED is not true" if os.environ.get("COGNEE_ENABLED", "").lower() != "true"
-           else "OPENAI_KEY is not set")
+    why = ("RISK_COGNEE_ENABLED is not true" if os.environ.get("RISK_COGNEE_ENABLED", "").lower() != "true"
+           else "RISK_OPENAI_KEY is not set")
     return {"enabled": False, "reason": why}

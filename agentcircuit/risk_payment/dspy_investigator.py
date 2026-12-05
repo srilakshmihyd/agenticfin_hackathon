@@ -9,7 +9,7 @@ from typing import Any, Callable, Optional
 from agentcircuit.risk_payment import investigation as inv_store
 from agentcircuit.risk_payment.policy import NO_POLICY, POLICY_CATALOG, policy_guide
 from agentcircuit.risk_payment.reports import validate_report
-from agentcircuit.risk_payment.tools.registry import ToolContext, ToolRegistry
+from agentcircuit.risk_payment.tools.registry import ToolContext, ToolError, ToolRegistry
 from agentcircuit.shared.observability import emit
 
 
@@ -51,16 +51,18 @@ class DSPyInvestigator:
 
     def __init__(self, *, repository: Any, registry: ToolRegistry,
                  clock: Callable[[], datetime], model: Optional[str] = None,
-                 max_iters: int = 8, max_tokens: int = 1200,
+                 max_iters: int = 8, max_tokens: Optional[int] = None,
                  user_description: str = "", instructions: Optional[str] = None,
                  program_factory: Optional[Callable[[list[Any]], Any]] = None,
                  corrector: Optional[Callable[[dict[str, Any]], str]] = None) -> None:
         self.repository = repository
         self.registry = registry
         self.clock = clock
-        self.model = model or os.environ.get("DSPY_MODEL") or os.environ.get("LLM_MODEL", "")
+        self.model = model or os.environ.get("RISK_DSPY_MODEL") or os.environ.get("RISK_LLM_MODEL", "")
         self.max_iters = max_iters
-        self.max_tokens = max_tokens
+        # A ReAct step plus the JSON report needs room; 1200 truncated reports mid-JSON.
+        self.max_tokens = max_tokens or int(os.environ.get("RISK_DSPY_MAX_TOKENS") or os.environ.get("RISK_LLM_MAX_TOKENS") or 0) or 4000
+        self.max_tokens = max(self.max_tokens, 4000)
         self.user_description = user_description[:2000]
         self.instructions = instructions
         self.program_factory = program_factory
@@ -80,7 +82,10 @@ class DSPyInvestigator:
         tools = []
         for spec in self.registry.available(s["mode"]):
             def call_tool(_name: str = spec.name, **kwargs: Any) -> str:
-                result = self.registry.call(ctx, _name, kwargs, mode=s["mode"])
+                try:
+                    result = self.registry.call(ctx, _name, kwargs, mode=s["mode"])
+                except ToolError as exc:  # same shape LangGraph returns, instead of a raw traceback
+                    return json.dumps({"error": str(exc)})
                 ids = inv_store.persist_evidence(self.repository, s["run_id"], result.get("evidence", []))
                 emit(event_type="investigation.tool", run_id=s["run_id"], trace_id=s["trace_id"],
                      component="dspy_risk_investigator", investigation_id=s["investigation_id"],
@@ -108,7 +113,7 @@ class DSPyInvestigator:
                 program_call = self.program_factory(tools)
             else:
                 if not self.model:
-                    raise RuntimeError("set DSPY_MODEL or LLM_MODEL for DSPy investigations")
+                    raise RuntimeError("set RISK_DSPY_MODEL or RISK_LLM_MODEL for DSPy investigations")
                 import dspy
                 signature = dspy.Signature("payment_context -> report_json", instructions=self.instructions or _instructions())
                 react = dspy.ReAct(signature, tools=tools, max_iters=self.max_iters)
