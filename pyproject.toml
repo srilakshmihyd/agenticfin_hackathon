@@ -13,6 +13,7 @@ dependencies = [
 
 [project.optional-dependencies]
 live = ["litellm>=1.40"]
+sim = ["openai>=1.40"]
 persistence = ["pymongo>=4.6", "langgraph-checkpoint-mongodb>=0.1"]
 dev = ["pytest>=8"]
 

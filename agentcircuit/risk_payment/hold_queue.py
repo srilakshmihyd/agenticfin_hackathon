@@ -41,13 +41,16 @@ class Lease:
     replay: bool
 
 
-def enqueue(uow: Any, *, run_id: str, payment_id: str, investigation_id: str, now: datetime) -> None:
+def enqueue(
+    uow: Any, *, run_id: str, payment_id: str, investigation_id: str, now: datetime, idempotency_key: str = ""
+) -> None:
     uow.put(
         "hold_queue",
         payment_id,
         {
             "run_id": run_id,
             "payment_id": payment_id,
+            "idempotency_key": idempotency_key,
             "investigation_id": investigation_id,
             "status": "PENDING",
             "lease_owner": None,
@@ -69,7 +72,10 @@ def claim(repository: Any, *, run_id: str, worker_id: str, now: datetime, lease_
         )
         if not ready:
             return None
-        entry = sorted(ready, key=lambda d: (d["enqueued_at"], d["payment_id"]))[0]
+        # Holds placed at the same instant are taken in idempotency-key order. The payment id
+        # is a hash of the run id, so breaking the tie on it made the order of investigations,
+        # and with it every later decision, depend on the run id and not only on the seed.
+        entry = sorted(ready, key=lambda d: (d["enqueued_at"], d.get("idempotency_key", ""), d["payment_id"]))[0]
         replay = entry["status"] == "LEASED"  # previous lease expired
         entry.update(
             status="LEASED",

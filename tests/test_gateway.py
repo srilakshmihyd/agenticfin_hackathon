@@ -187,3 +187,22 @@ def test_invariants_over_random_run(service, repo, admin, clock, events):
     assert held.isdisjoint(terminal) and len(terminal) + len(held) == len({d.payment_id for d in decided})
     received = sum(e["event_type"] == "transaction.received" for e in events)
     assert received == len(decided)
+
+
+def test_transfers_settled_at_the_same_instant_enter_the_graph_in_idempotency_key_order(repo, clock):
+    """Edge order decides which cycle a search finds first, so it must not follow the run-dependent id."""
+    from datetime import timedelta
+
+    from agentcircuit.contracts import Transfer
+    from agentcircuit.risk_payment.graph import load_graph
+
+    def settle_two(uow):
+        for transfer_id, key, receiver in (("pay-zzz", "k1", "b"), ("pay-aaa", "k2", "c")):
+            uow.put("transactions", transfer_id, Transfer(
+                run_id=RUN, transaction_id=transfer_id, idempotency_key=key, sender_id="a", receiver_id=receiver,
+                amount_cents=100, currency="USD", timestamp=clock()).model_dump(mode="json"))
+
+    repo.atomic(RUN, settle_two)
+    with repo.read(RUN) as uow:
+        graph = load_graph(uow, now=clock(), window=timedelta(days=1), max_edges=100)
+        assert [e.dst for e in graph.out_edges.get("a")] == ["b", "c"]

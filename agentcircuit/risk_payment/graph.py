@@ -65,7 +65,10 @@ class TemporalMultigraph:
         self.queries += 1
         if more:
             self.truncated = True
-        edges = sorted((_edge(d) for d in docs), key=lambda e: (e.at, e.transfer_id))  # oldest first
+        # Oldest first. Transfers settled at the same instant go in idempotency-key order, not id
+        # order: the id is a hash of the run id, and edge order decides which cycle is found first.
+        docs = sorted(docs, key=lambda d: (d["timestamp"], d.get("idempotency_key", ""), d["transaction_id"]))
+        edges = [_edge(d) for d in docs]
         for e in edges:
             if e.transfer_id not in self._seen:
                 self._seen.add(e.transfer_id)

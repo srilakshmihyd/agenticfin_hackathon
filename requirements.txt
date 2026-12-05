@@ -1,0 +1,9 @@
+# Shared by the whole team: add your own packages below, one per line.
+pydantic
+streamlit
+plotly
+networkx
+pytest
+# The team package and its ML add-on, installed from this checkout.
+-e .[dev]
+-e packages/agentcircuit-ml

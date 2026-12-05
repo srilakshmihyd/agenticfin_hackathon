@@ -9,3 +9,4 @@ __pycache__/
 *.run.json
 runs/
 .cognee/
+.terraform/

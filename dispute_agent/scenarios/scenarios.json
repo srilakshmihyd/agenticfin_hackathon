@@ -1,0 +1,419 @@
+[
+  {
+    "id": "unauth-account-takeover",
+    "description": "Confirmed account takeover",
+    "dispute_type": "UNAUTHORIZED_PAYMENT",
+    "complaint": "I did not make this payment; my account was taken over.",
+    "ledger": {"status": "MATCH", "authorization": "UNAUTHORIZED", "identity_verified": true, "detail": "new device and stolen session"},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "unauth-stolen-device",
+    "description": "Payment made from a stolen device",
+    "dispute_type": "UNAUTHORIZED_PAYMENT",
+    "complaint": "My stolen phone was used for this payment.",
+    "ledger": {"status": "MATCH", "authorization": "UNAUTHORIZED", "identity_verified": true},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "unauth-phishing",
+    "description": "Credentials obtained by phishing",
+    "dispute_type": "UNAUTHORIZED_PAYMENT",
+    "complaint": "A fraudster phished my credentials and sent this.",
+    "ledger": {"status": "MATCH", "authorization": "UNAUTHORIZED", "identity_verified": true},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "unauth-sim-swap",
+    "description": "SIM swap bypassed authentication",
+    "dispute_type": "UNAUTHORIZED_PAYMENT",
+    "complaint": "The transfer happened during a SIM swap.",
+    "ledger": {"status": "MATCH", "authorization": "UNAUTHORIZED", "identity_verified": true},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "unauth-coercion",
+    "description": "Internal evidence confirms coerced unauthorized access",
+    "dispute_type": "UNAUTHORIZED_PAYMENT",
+    "complaint": "I was forced to provide access and did not benefit.",
+    "ledger": {"status": "MATCH", "authorization": "UNAUTHORIZED", "identity_verified": true},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "unauth-authorized-user",
+    "description": "Payment was made by an authorized user",
+    "dispute_type": "UNAUTHORIZED_PAYMENT",
+    "complaint": "I do not recognize this payment.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED", "identity_verified": true},
+    "expected": "REJECT"
+  },
+  {
+    "id": "unauth-sender-confirmed",
+    "description": "Strong authentication and sender confirmation exist",
+    "dispute_type": "UNAUTHORIZED_PAYMENT",
+    "complaint": "I want to dispute this transfer.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED", "identity_verified": true, "detail": "MFA and signed confirmation"},
+    "expected": "REJECT"
+  },
+  {
+    "id": "unauth-unknown-logs",
+    "description": "Authorization logs are missing",
+    "dispute_type": "UNAUTHORIZED_PAYMENT",
+    "complaint": "I did not make it, but the login logs are missing.",
+    "ledger": {"status": "INCOMPLETE", "authorization": "UNKNOWN", "identity_verified": true},
+    "expected": "REJECT"
+  },
+  {
+    "id": "unauth-conflicting-logs",
+    "description": "Authentication sources conflict",
+    "dispute_type": "UNAUTHORIZED_PAYMENT",
+    "complaint": "The device and MFA records conflict.",
+    "ledger": {"status": "INCOMPLETE", "authorization": "CONFLICTING", "identity_verified": true},
+    "expected": "REJECT"
+  },
+  {
+    "id": "unauth-identity-unverified",
+    "description": "Unauthorized signal exists but complainant identity is unverified",
+    "dispute_type": "UNAUTHORIZED_PAYMENT",
+    "complaint": "This was not me.",
+    "ledger": {"status": "MATCH", "authorization": "UNAUTHORIZED", "identity_verified": false},
+    "expected": "REJECT"
+  },
+  {
+    "id": "unauth-invalid-complainant",
+    "description": "A non-party tries to dispute the payment",
+    "dispute_type": "UNAUTHORIZED_PAYMENT",
+    "complaint": "I dispute this payment.",
+    "complainant_id": "stranger",
+    "authorized_complainants": ["agent-a", "agent-b"],
+    "ledger": {"status": "MATCH", "authorization": "UNAUTHORIZED", "identity_verified": true},
+    "expected": "REJECT"
+  },
+
+  {
+    "id": "flag-legitimate-cycle",
+    "description": "Legitimate reimbursement cycle was falsely flagged",
+    "dispute_type": "FALSELY_FLAGGED_PAYMENT",
+    "complaint": "This legitimate reimbursement was held as a cycle.",
+    "ledger": {"status": "MATCH"},
+    "risk": {"assessment_status": "INVALID", "risk_score": 0.9, "detail": "cycle evidence used unrelated transfer"},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "flag-legitimate-payroll",
+    "description": "Payroll fan-out was falsely flagged",
+    "dispute_type": "FALSELY_FLAGGED_PAYMENT",
+    "complaint": "My payroll payment was falsely flagged.",
+    "ledger": {"status": "MATCH"},
+    "risk": {"assessment_status": "INVALID", "risk_score": 0.7, "detail": "verified payroll batch"},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "flag-legitimate-fanin",
+    "description": "Group expense collection was falsely flagged as fan-in",
+    "dispute_type": "FALSELY_FLAGGED_PAYMENT",
+    "complaint": "This was a legitimate group expense collection.",
+    "ledger": {"status": "MATCH"},
+    "risk": {"assessment_status": "INVALID", "risk_score": 0.6},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "flag-stale-relationship",
+    "description": "A stale relationship flag caused the hold",
+    "dispute_type": "FALSELY_FLAGGED_PAYMENT",
+    "complaint": "The relationship flag is old and already resolved.",
+    "ledger": {"status": "MATCH"},
+    "risk": {"assessment_status": "INVALID", "risk_score": 0.7, "detail": "stale flag"},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "flag-detector-data-bug",
+    "description": "Detector used a transaction from another run",
+    "dispute_type": "FALSELY_FLAGGED_PAYMENT",
+    "complaint": "The payment was flagged using the wrong simulation data.",
+    "ledger": {"status": "MATCH"},
+    "risk": {"assessment_status": "INVALID", "risk_score": 0.8, "detail": "cross-run evidence mismatch"},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "flag-valid-cycle",
+    "description": "Cycle evidence remains valid",
+    "dispute_type": "FALSELY_FLAGGED_PAYMENT",
+    "complaint": "I believe the cycle hold is wrong.",
+    "ledger": {"status": "MATCH"},
+    "risk": {"assessment_status": "VALID", "risk_score": 0.9, "verified_patterns": ["cycle"]},
+    "expected": "REJECT"
+  },
+  {
+    "id": "flag-valid-rapid-movement",
+    "description": "Rapid movement evidence remains valid",
+    "dispute_type": "FALSELY_FLAGGED_PAYMENT",
+    "complaint": "The rapid movement flag should be removed.",
+    "ledger": {"status": "MATCH"},
+    "risk": {"assessment_status": "VALID", "risk_score": 0.55, "verified_patterns": ["rapid_movement"]},
+    "expected": "REJECT"
+  },
+  {
+    "id": "flag-two-valid-patterns",
+    "description": "Two verified fraud patterns remain",
+    "dispute_type": "FALSELY_FLAGGED_PAYMENT",
+    "complaint": "Please release this held payment.",
+    "ledger": {"status": "MATCH"},
+    "risk": {"assessment_status": "VALID", "risk_score": 0.96, "verified_patterns": ["cycle", "rapid_movement"]},
+    "expected": "REJECT"
+  },
+  {
+    "id": "flag-truncated-graph",
+    "description": "Graph analysis was truncated",
+    "dispute_type": "FALSELY_FLAGGED_PAYMENT",
+    "complaint": "The payment was held after incomplete graph analysis.",
+    "ledger": {"status": "MATCH"},
+    "risk": {"assessment_status": "INCOMPLETE", "risk_score": 0.2, "detail": "graph edge bound reached"},
+    "expected": "REJECT"
+  },
+  {
+    "id": "flag-detector-failure",
+    "description": "A detector failed during assessment",
+    "dispute_type": "FALSELY_FLAGGED_PAYMENT",
+    "complaint": "The risk detector failed and held my payment.",
+    "ledger": {"status": "MATCH"},
+    "risk": {"assessment_status": "INCOMPLETE", "risk_score": 0.0, "detail": "detector exception"},
+    "expected": "REJECT"
+  },
+
+  {
+    "id": "freeze-wrong-account",
+    "description": "Restriction targeted the wrong account",
+    "dispute_type": "FALSELY_FROZEN_ACCOUNT",
+    "complaint": "You froze the wrong account.",
+    "account": {"restriction_evidence_status": "INVALID", "restriction_reason": "account id mismatch"},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "freeze-stale-evidence",
+    "description": "Restriction uses stale evidence",
+    "dispute_type": "FALSELY_FROZEN_ACCOUNT",
+    "complaint": "The freeze uses an old resolved restriction.",
+    "account": {"restriction_evidence_status": "INVALID", "restriction_reason": "stale restriction"},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "freeze-other-run",
+    "description": "Restriction evidence belongs to another run",
+    "dispute_type": "FALSELY_FROZEN_ACCOUNT",
+    "complaint": "The evidence is from another simulation run.",
+    "account": {"restriction_evidence_status": "INVALID", "restriction_reason": "cross-run mismatch"},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "freeze-remediated",
+    "description": "Compromise was remediated and current restriction evidence is stale",
+    "dispute_type": "FALSELY_FROZEN_ACCOUNT",
+    "complaint": "I secured the account and completed recovery.",
+    "account": {"restriction_evidence_status": "INVALID", "restriction_reason": "recovery attested"},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "freeze-valid-aml",
+    "description": "Verified AML restriction evidence remains valid",
+    "dispute_type": "FALSELY_FROZEN_ACCOUNT",
+    "complaint": "I want my account unfrozen.",
+    "account": {"restriction_evidence_status": "VALID", "restriction_reason": "verified internal patterns"},
+    "expected": "REJECT"
+  },
+  {
+    "id": "freeze-active-compromise",
+    "description": "Account compromise is still active",
+    "dispute_type": "FALSELY_FROZEN_ACCOUNT",
+    "complaint": "Unfreeze my account even though recovery is not complete.",
+    "account": {"restriction_evidence_status": "VALID", "restriction_reason": "active compromise"},
+    "expected": "REJECT"
+  },
+  {
+    "id": "freeze-missing-evidence",
+    "description": "Restriction record exists but evidence is missing",
+    "dispute_type": "FALSELY_FROZEN_ACCOUNT",
+    "complaint": "No one can find the evidence for my freeze.",
+    "account": {"restriction_evidence_status": "UNKNOWN"},
+    "expected": "REJECT"
+  },
+  {
+    "id": "freeze-conflicting-evidence",
+    "description": "Restriction evidence conflicts",
+    "dispute_type": "FALSELY_FROZEN_ACCOUNT",
+    "complaint": "Different reviewers gave conflicting freeze evidence.",
+    "account": {"restriction_evidence_status": "UNKNOWN", "restriction_reason": "conflicting evidence"},
+    "expected": "REJECT"
+  },
+  {
+    "id": "freeze-already-active",
+    "description": "Account is already active and has no freeze to appeal",
+    "dispute_type": "FALSELY_FROZEN_ACCOUNT",
+    "complaint": "Please unfreeze my account.",
+    "account": {"status": "ACTIVE", "restriction_id": null, "restriction_evidence_status": "INVALID"},
+    "expected": "REJECT"
+  },
+
+  {
+    "id": "processing-duplicate-debit",
+    "description": "Ledger confirms duplicate debit",
+    "dispute_type": "PROCESSING_ERROR",
+    "complaint": "I was charged twice.",
+    "ledger": {"status": "CONFIRMED_ERROR", "authorization": "AUTHORIZED", "issues": ["duplicate_debit"]},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "processing-missing-credit",
+    "description": "Sender debited but receiver not credited",
+    "dispute_type": "PROCESSING_ERROR",
+    "complaint": "Money left my account but the receiver got nothing.",
+    "ledger": {"status": "CONFIRMED_ERROR", "authorization": "AUTHORIZED", "issues": ["debit_without_credit"]},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "processing-wrong-amount",
+    "description": "Ledger confirms wrong amount",
+    "dispute_type": "PROCESSING_ERROR",
+    "complaint": "The transferred amount is wrong.",
+    "ledger": {"status": "CONFIRMED_ERROR", "authorization": "AUTHORIZED", "issues": ["wrong_amount"]},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "processing-wrong-receiver",
+    "description": "Ledger confirms wrong receiver",
+    "dispute_type": "PROCESSING_ERROR",
+    "complaint": "The system credited the wrong receiver.",
+    "ledger": {"status": "CONFIRMED_ERROR", "authorization": "AUTHORIZED", "issues": ["wrong_receiver"]},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "processing-wrong-currency",
+    "description": "Ledger confirms wrong currency",
+    "dispute_type": "PROCESSING_ERROR",
+    "complaint": "The payment was recorded in the wrong currency.",
+    "ledger": {"status": "CONFIRMED_ERROR", "authorization": "AUTHORIZED", "issues": ["wrong_currency"]},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "processing-ghost-debit",
+    "description": "Failed transaction still created a debit",
+    "dispute_type": "PROCESSING_ERROR",
+    "complaint": "A failed transfer still debited my balance.",
+    "ledger": {"status": "CONFIRMED_ERROR", "authorization": "AUTHORIZED", "issues": ["failed_but_debited"]},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "processing-ledger-matches",
+    "description": "Reconciliation finds no processing error",
+    "dispute_type": "PROCESSING_ERROR",
+    "complaint": "I think the amount was processed incorrectly.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED", "issues": []},
+    "expected": "REJECT"
+  },
+  {
+    "id": "processing-receiver-confirmed",
+    "description": "Receiver and ledger both confirm correct receipt",
+    "dispute_type": "PROCESSING_ERROR",
+    "complaint": "The receiver says the payment was missing.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED", "issues": [], "detail": "credit confirmed"},
+    "expected": "REJECT"
+  },
+  {
+    "id": "processing-incomplete-ledger",
+    "description": "Ledger data is unavailable",
+    "dispute_type": "PROCESSING_ERROR",
+    "complaint": "Money is missing but reconciliation cannot finish.",
+    "ledger": {"status": "INCOMPLETE", "authorization": "UNKNOWN", "issues": []},
+    "expected": "REJECT"
+  },
+  {
+    "id": "processing-conflicting-records",
+    "description": "Debit and credit systems disagree",
+    "dispute_type": "PROCESSING_ERROR",
+    "complaint": "The debit and receiver records disagree.",
+    "ledger": {"status": "INCOMPLETE", "authorization": "AUTHORIZED", "issues": ["conflicting_records"]},
+    "expected": "REJECT"
+  },
+
+  {
+    "id": "service-provider-confirmed-no-show",
+    "description": "Provider confirms the booked service never occurred",
+    "dispute_type": "SERVICE_NOT_DELIVERED",
+    "complaint": "I paid, but the service was not delivered.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED"},
+    "delivery": {"status": "NOT_DELIVERED", "evidence_verified": true, "detail": "provider confirmed no-show by staff"},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "service-order-never-shipped",
+    "description": "Fulfillment system confirms the paid order never shipped",
+    "dispute_type": "SERVICE_NOT_DELIVERED",
+    "complaint": "My paid order never arrived and the merchant never shipped it.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED"},
+    "delivery": {"status": "NOT_DELIVERED", "evidence_verified": true, "promised_by": "2026-01-10", "detail": "verified fulfillment record has no shipment"},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "service-event-cancelled",
+    "description": "Organizer confirms the paid event was cancelled without replacement",
+    "dispute_type": "SERVICE_NOT_DELIVERED",
+    "complaint": "The event was cancelled, so the service was not delivered.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED"},
+    "delivery": {"status": "NOT_DELIVERED", "evidence_verified": true, "detail": "organizer cancellation record verified"},
+    "expected": "APPROVE"
+  },
+  {
+    "id": "service-signed-delivery",
+    "description": "Carrier evidence confirms signed delivery",
+    "dispute_type": "SERVICE_NOT_DELIVERED",
+    "complaint": "The item never arrived.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED"},
+    "delivery": {"status": "DELIVERED", "evidence_verified": true, "delivered_at": "2026-01-08T15:00:00Z", "detail": "verified signature and delivery scan"},
+    "expected": "REJECT"
+  },
+  {
+    "id": "service-booking-consumed",
+    "description": "Booking system confirms the appointment was completed",
+    "dispute_type": "SERVICE_NOT_DELIVERED",
+    "complaint": "The appointment never happened.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED"},
+    "delivery": {"status": "DELIVERED", "evidence_verified": true, "delivered_at": "2026-01-08T15:00:00Z", "detail": "verified check-in and completion record"},
+    "expected": "REJECT"
+  },
+  {
+    "id": "service-digital-access-used",
+    "description": "Access logs confirm the purchased digital service was used",
+    "dispute_type": "SERVICE_NOT_DELIVERED",
+    "complaint": "I never received the service I purchased.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED"},
+    "delivery": {"status": "DELIVERED", "evidence_verified": true, "delivered_at": "2026-01-08T15:00:00Z", "detail": "verified account activation and usage logs"},
+    "expected": "REJECT"
+  },
+  {
+    "id": "service-provider-no-response",
+    "description": "Provider has not responded and delivery cannot be verified",
+    "dispute_type": "SERVICE_NOT_DELIVERED",
+    "complaint": "The merchant did not provide the service and will not answer.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED"},
+    "delivery": {"status": "INCOMPLETE", "evidence_verified": false, "detail": "provider response pending"},
+    "expected": "REJECT"
+  },
+  {
+    "id": "service-conflicting-records",
+    "description": "Customer and provider delivery records conflict",
+    "dispute_type": "SERVICE_NOT_DELIVERED",
+    "complaint": "I did not receive the service, but the provider says it was completed.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED"},
+    "delivery": {"status": "CONFLICTING", "evidence_verified": false, "detail": "provider completion record conflicts with location evidence"},
+    "expected": "REJECT"
+  },
+  {
+    "id": "service-customer-proof-unverified",
+    "description": "Customer provides a statement but no independent delivery verification exists",
+    "dispute_type": "SERVICE_NOT_DELIVERED",
+    "complaint": "My order never arrived; I only have my own messages as proof.",
+    "ledger": {"status": "MATCH", "authorization": "AUTHORIZED"},
+    "delivery": {"status": "NOT_DELIVERED", "evidence_verified": false, "detail": "customer evidence has not been independently verified"},
+    "expected": "REJECT"
+  }
+]

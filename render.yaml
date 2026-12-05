@@ -1,0 +1,25 @@
+# Render Blueprint for the hosted demo: one web service that runs the dashboard
+# and the pipeline feeding it (scripts/render_start.sh explains the LIVE_* settings).
+#
+# Create it at dashboard.render.com: New > Blueprint > this repo and branch.
+# Render asks for LIVE_POLICY and OPENROUTER_API_KEY once, at creation; change
+# them later in the service's Environment tab. The key is never stored here.
+services:
+  - type: web
+    name: agentcircuit-demo
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: bash scripts/render_start.sh
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.14.10
+      # Set in Render, not here, so it can change without a commit: mock needs no
+      # key; openrouter needs OPENROUTER_API_KEY. Left empty it means mock.
+      - key: LIVE_POLICY
+        sync: false
+      - key: LIVE_MAX_RUNS
+        value: "3"
+      - key: OPENROUTER_API_KEY
+        sync: false

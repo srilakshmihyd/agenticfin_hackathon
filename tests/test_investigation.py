@@ -204,6 +204,19 @@ def test_claim_returns_none_when_queue_empty(repo, clock):
     assert hold_queue.claim(repo, run_id=RUN, worker_id="w", now=clock(), lease_for=timedelta(minutes=1)) is None
 
 
+def test_holds_placed_at_the_same_instant_are_claimed_in_idempotency_key_order_not_payment_id_order(repo, clock):
+    """A payment id is a hash of the run id. Breaking the tie on it made a seeded run depend on its run id."""
+    def hold_two(uow):
+        for payment_id, key in (("pay-zzz", "k1"), ("pay-aaa", "k2")):
+            hold_queue.enqueue(uow, run_id=RUN, payment_id=payment_id, investigation_id="inv-" + payment_id[4:],
+                               now=clock(), idempotency_key=key)
+
+    repo.atomic(RUN, hold_two)
+    claimed = [hold_queue.claim(repo, run_id=RUN, worker_id="w", now=clock(), lease_for=timedelta(minutes=1))
+               for _ in range(3)]
+    assert [lease and lease.payment_id for lease in claimed] == ["pay-zzz", "pay-aaa", None]
+
+
 def test_prompt_lists_policy_catalog_and_pattern_rule():
     from agentcircuit.risk_payment.policy import POLICY_CATALOG
     from agentcircuit.risk_payment.workflow import SYSTEM_PROMPT

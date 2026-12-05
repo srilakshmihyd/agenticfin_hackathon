@@ -1,0 +1,8 @@
+.env
+ragas_dataset.jsonl
+ragas_metrics.json
+__pycache__/
+*.pyc
+.pytest_cache/
+.cognee/
+traces.jsonl

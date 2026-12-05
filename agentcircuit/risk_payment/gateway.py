@@ -33,7 +33,7 @@ from agentcircuit.contracts import (
     iso,
     utcnow,
 )
-from agentcircuit.shared.observability import ReasonCode, RunCounter, emit, new_id
+from agentcircuit.shared.observability import ReasonCode, RunCounter, Span, emit, new_id
 from agentcircuit.risk_payment import hold_queue, investigation, ledger
 from agentcircuit.risk_payment.assessment import assess
 from agentcircuit.risk_payment.detectors import DetectorConfig
@@ -131,6 +131,7 @@ class RiskPaymentService:
         payment_id = _payment_id(request)
         trace_id = request.trace_id or payment_id
         now = self.clock()
+        span = Span()  # times the whole evaluation; reported on risk.decision
 
         with self.repository.read(request.run_id) as uow:
             prior = self._replay(uow, request)
@@ -180,7 +181,7 @@ class RiskPaymentService:
         decision, meta = self.repository.atomic(request.run_id, _decide)
         if meta.get("replayed"):
             return decision
-        self._emit_decision(request, decision, meta, owners, trace_id, parent)
+        self._emit_decision(request, decision, meta, owners, trace_id, parent, span.timing())
         return decision
 
     # --------------------------------------------------------------- internals
@@ -226,10 +227,10 @@ class RiskPaymentService:
         investigation.create(uow, run_id=request.run_id, investigation_id=investigation_id,
                              payment_id=payment_id, now=now, signals=signals)
         hold_queue.enqueue(uow, run_id=request.run_id, payment_id=payment_id,
-                           investigation_id=investigation_id, now=now)
+                           investigation_id=investigation_id, now=now, idempotency_key=request.idempotency_key)
         return decision
 
-    def _emit_decision(self, request, decision: PaymentDecision, meta, owners, trace_id, parent) -> None:
+    def _emit_decision(self, request, decision: PaymentDecision, meta, owners, trace_id, parent, timing) -> None:
         risk = meta.get("risk", {})
         cycle_agents: list[str] = []
         for s in risk.get("signals", []):
@@ -243,6 +244,8 @@ class RiskPaymentService:
             run_id=request.run_id,
             trace_id=trace_id,
             parent_span_id=parent,
+            start_ns=timing["start_ns"],
+            end_ns=timing["end_ns"],
             transaction_id=decision.payment_id,
             investigation_id=decision.investigation_id,
             agent_ids=owners,
@@ -343,9 +346,14 @@ class RiskPaymentService:
         return decision
 
     def restrict_account(
-        self, *, run_id: str, account_id: str, reason: str, evidence_ids: list[str], caller: Caller
+        self, *, run_id: str, account_id: str, reason: str, evidence_ids: list[str], caller: Caller,
+        payment_id: Optional[str] = None,
     ) -> str:
-        """AML-003: restriction only by explicit reviewer/admin action."""
+        """AML-003: restriction only by explicit reviewer/admin action.
+
+        payment_id names the payment whose review led to the restriction, when
+        there is one. It is recorded and logged so a restriction can be joined
+        to its cause; it changes nothing about who may restrict or why."""
         self._require_reviewer(caller, run_id)
         now = self.clock()
         restriction_id = "rst-" + new_id()[:16]
@@ -367,12 +375,13 @@ class RiskPaymentService:
                 "run_id": run_id, "restriction_id": restriction_id, "account_id": account_id,
                 "reason": reason[:280], "evidence_ids": evidence_ids, "rule_id": "AML-003",
                 "actor": caller.principal_id, "created_at": iso(now), "active": True,
+                "payment_id": payment_id,
             })
             return restriction_id
 
         rid = self.repository.atomic(run_id, _restrict)
         self._emit(event_type="account.restricted", run_id=run_id, agent_ids=[account_id],
-                   decision="RESTRICTED", reason_code="REVIEWER_ACTION", rule_id="AML-003",
+                   transaction_id=payment_id, decision="RESTRICTED", reason_code="REVIEWER_ACTION", rule_id="AML-003",
                    reason=reason[:280], data={"restriction_id": rid, "evidence_ids": evidence_ids})
         return rid
 
@@ -405,7 +414,10 @@ class RiskPaymentService:
         now = self.clock()
 
         def _recover(uow: Any) -> str:
-            account = Account.model_validate(uow.get("accounts", account_id) or {})
+            doc = uow.get("accounts", account_id)
+            if doc is None:
+                raise ReviewError("account not found")
+            account = Account.model_validate(doc)
             if account.account_status is not AccountStatus.RESTRICTED or not account.restriction_id:
                 raise ReviewError("account is not restricted")
             ok = False

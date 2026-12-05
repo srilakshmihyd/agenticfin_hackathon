@@ -30,7 +30,7 @@ from typing import Any, Callable, Optional, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from agentcircuit.shared.model_provider import ModelError, ModelProvider
-from agentcircuit.shared.observability import emit
+from agentcircuit.shared.observability import Span, emit
 from agentcircuit.risk_payment import investigation as inv_store
 from agentcircuit.risk_payment.policy import NO_POLICY, POLICY_CATALOG, policy_guide
 from agentcircuit.risk_payment.reports import validate_report
@@ -129,8 +129,11 @@ class Investigator:
 
     # ------------------------------------------------------------------ helpers
 
-    def _audit(self, s: InvestigationState, node: str, decision: str, reason_code: str, **data: Any) -> None:
+    def _audit(self, s: InvestigationState, node: str, decision: str, reason_code: str,
+               timing: Optional[dict[str, Any]] = None, **data: Any) -> None:
         emit(
+            start_ns=timing["start_ns"] if timing else None,
+            end_ns=timing["end_ns"] if timing else None,
             event_type="investigation.node",
             run_id=s["run_id"],
             trace_id=s.get("trace_id"),
@@ -174,12 +177,14 @@ class Investigator:
             self._audit(s, "model", "SKIPPED", "BUDGET_EXHAUSTED", stop_reason=breach)
             return {"steps": steps, "status": "INCOMPLETE", "stop_reason": breach}
         remaining = max(1.0, self.budget.max_seconds - (self.wall() - s["started_at"]))
+        span = Span()  # times the model call alone
         try:
             resp = self.model.complete(s["messages"], self.registry.schemas(s["mode"]), timeout_s=remaining)
         except ModelError as exc:
-            self._audit(s, "model", "FAILED", "NODE_ERROR", error=str(exc)[:200])
+            self._audit(s, "model", "FAILED", "NODE_ERROR", timing=span.timing(), error=str(exc)[:200])
             return {"steps": steps, "model_calls": s.get("model_calls", 0) + 1,
                     "status": "INCOMPLETE", "stop_reason": "model error"}
+        timing = span.timing()
         assistant: dict[str, Any] = {"role": "assistant", "content": resp.content}
         pending = [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in resp.tool_calls]
         if pending:
@@ -196,7 +201,7 @@ class Investigator:
             "pending_calls": pending,
             "report_raw": None if pending else resp.content,
         }
-        self._audit({**s, **update}, "model", "COMPLETED", "OK", tool_calls_requested=[c["name"] for c in pending],
+        self._audit({**s, **update}, "model", "COMPLETED", "OK", timing=timing, tool_calls_requested=[c["name"] for c in pending],
                     model=self.model.name)
         return update
 
@@ -204,6 +209,7 @@ class Investigator:
         pending = list(s.get("pending_calls", []))
         call, rest = pending[0], pending[1:]
         steps = s.get("steps", 0) + 1
+        span = Span()  # times the tool call and storing its evidence
         if s.get("tool_calls", 0) >= self.budget.max_tool_calls:
             content = {"error": "tool-call budget exhausted"}
             reason_code, decision = "BUDGET_EXHAUSTED", "SKIPPED"
@@ -217,6 +223,7 @@ class Investigator:
             except ToolError as exc:
                 content, new_ids = {"error": str(exc)}, []
                 reason_code, decision = "TOOL_ERROR", "FAILED"
+        timing = span.timing()
         update = {
             "steps": steps,
             "tool_calls": s.get("tool_calls", 0) + (0 if reason_code == "BUDGET_EXHAUSTED" else 1),
@@ -228,6 +235,8 @@ class Investigator:
         }
         emit(
             event_type="investigation.tool",
+            start_ns=timing["start_ns"],
+            end_ns=timing["end_ns"],
             run_id=s["run_id"],
             trace_id=s.get("trace_id"),
             component="risk_investigator",

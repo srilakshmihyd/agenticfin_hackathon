@@ -1,0 +1,29 @@
+[project]
+name = "agentcircuit-dispute-agent"
+version = "0.1.0"
+description = "Standalone evidence-grounded dispute agent for AgentCircuit"
+requires-python = ">=3.11"
+dependencies = [
+  "pydantic>=2.7",
+  "langgraph>=0.2",
+  "certifi>=2024.2",
+]
+
+[project.optional-dependencies]
+live = ["litellm>=1.40"]
+knowledge = ["cognee>=1.6.12,<2"]
+mongo = ["pymongo>=4.6"]
+eval = [
+  "ragas>=0.4,<0.5",
+  "datasets>=4,<5",
+  "huggingface-hub>=0.34,<1",
+]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dispute_agent"]
+

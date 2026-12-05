@@ -68,6 +68,11 @@ def test_restriction_and_recovery(service, repo, admin, reviewer, clock):
         assert uow.get("payment_requests", d.payment_id)["status"] == "HELD"  # recovery never releases
 
 
+def test_recover_missing_account_is_a_review_error(service, reviewer):
+    with pytest.raises(ReviewError, match="account not found"):
+        service.recover_account(run_id=RUN, account_id="ghost", evidence_ids=[], caller=reviewer)
+
+
 def test_dispute_handoff_payload(service, admin, clock):
     d = make_cycle_hold(service, admin, clock)
     payload = service.dispute_handoff(run_id=RUN, payment_id=d.payment_id, complainant_id="agent-a",
