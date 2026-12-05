@@ -237,15 +237,15 @@ PAGE = """<!doctype html>
             --ok:#6ce9a6; --okbg:#10291d; --bad:#fda29b; --badbg:#2e1513; --hold:#fec84b; --holdbg:#2b2110; } }
   * { box-sizing:border-box }
   body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--ink) }
-  header { display:flex; gap:12px; align-items:center; padding:14px 20px; border-bottom:1px solid var(--line);
-           background:var(--card); position:sticky; top:0 }
-  h1 { font-size:16px; margin:0; flex:1 }
+  header { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line);
+           background:var(--card); position:sticky; top:0; z-index:10 }
+  h1 { font-size:16px; margin:0; flex:1 1 180px }
   button { font:inherit; padding:7px 14px; border-radius:8px; border:1px solid var(--line);
            background:var(--ink); color:var(--card); cursor:pointer }
   button.ghost { background:transparent; color:var(--ink) }
   button:disabled { opacity:.5; cursor:wait }
-  main { max-width:1100px; margin:0 auto; padding:18px 20px 40px; display:grid; gap:16px }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px }
+  main { max-width:1100px; margin:0 auto; padding:18px 20px 40px; display:grid; gap:16px; grid-template-columns:minmax(0,1fr) }
+  .card { min-width:0; overflow-x:auto; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px }
   .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--mute); margin:0 0 10px }
   .checks { display:flex; flex-wrap:wrap; gap:8px }
   .pill { padding:4px 10px; border-radius:999px; font-size:13px; border:1px solid transparent }
@@ -266,15 +266,29 @@ PAGE = """<!doctype html>
   .empty { color:var(--mute); padding:18px 0; text-align:center }
   #msg { color:var(--mute); font-size:13px }
   [hidden] { display:none !important }
-  nav { display:flex; gap:6px }
+  nav { display:flex; flex-wrap:wrap; gap:6px }
   .colls { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 }
   button.coll { background:transparent; color:var(--ink); padding:4px 10px; font-size:13px }
   button.coll.on { background:var(--ink); color:var(--card) }
   pre.code { background:#0f1720; color:#e6edf3; padding:12px; border-radius:8px; overflow:auto; max-height:70vh; font:12px/1.5 ui-monospace,Menlo,monospace; tab-size:4 }
-  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px }
-  .row input, .row select { padding:7px 9px; font:inherit; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--ink) }
+  .formrow { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px }
+  .formrow input, .formrow select { max-width:100%; min-width:0; padding:7px 9px; font:inherit; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--ink) }
+  img, pre, table { max-width:100% }
+  td, th { overflow-wrap:anywhere }
   textarea { width:100%; min-height:90px; resize:vertical; font:inherit; padding:9px 10px;
              color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px }
+  @media (max-width:720px) {
+    header { padding:10px 12px }
+    nav { order:3; width:100%; overflow-x:auto; flex-wrap:nowrap; padding-bottom:2px }
+    nav button { flex:0 0 auto }
+    main { padding:12px 12px 32px; gap:12px }
+    .card { padding:12px }
+    .formrow { flex-direction:column; align-items:stretch }
+    .formrow input, .formrow select, .formrow button { width:100% }
+    .stat { min-width:calc(50% - 10px) }
+    table { font-size:12px }
+    pre.code { max-height:60vh; font-size:11px }
+  }
 </style></head>
 <body>
 <header>
@@ -291,13 +305,13 @@ PAGE = """<!doctype html>
 </main>
 <main id="view-inv" hidden>
   <section class="card"><h2>New analysis (admin)</h2>
-    <div class="row">
+    <div class="formrow">
       <select id="akind" title="What to analyze">
         <option value="payment">A payment</option><option value="account">An account</option>
         <option value="question">A question</option><option value="run">The whole run</option></select>
-      <input id="atarget" placeholder="payment or account id" size="34">
+      <input id="atarget" placeholder="payment or account id" style="flex:1 1 200px">
       <select id="amodel" title="Investigation engine"><option value="dspy">DSPy ReAct (live)</option><option value="deepseek">LangGraph + DeepSeek (live)</option><option value="mock">LangGraph + mock (offline)</option></select>
-      <input id="atoken" type="password" placeholder="admin token" size="16" autocomplete="off">
+      <input id="atoken" type="password" placeholder="admin token" style="flex:0 1 150px" autocomplete="off">
       <button id="analyze">Analyze</button><span class="mute" id="amsg"></span>
     </div>
     <textarea id="description" maxlength="2000" placeholder="Describe what happened, what worries you, or ask a question. This is untrusted context: the investigator verifies every claim with tools. Analysis only reads and reports; it never changes a payment or account."></textarea>
@@ -306,14 +320,14 @@ PAGE = """<!doctype html>
 </main>
 <main id="view-code" hidden>
   <section class="card"><h2>Code (read-only)</h2>
-    <div class="row"><select id="codefile"></select><span class="mute" id="codemeta"></span></div>
+    <div class="formrow"><select id="codefile"></select><span class="mute" id="codemeta"></span></div>
     <pre id="codeview" class="code">Loading...</pre>
   </section>
 </main>
 <main id="view-mem" hidden>
   <section class="card"><h2>Shared memory (Cognee)</h2>
     <div id="memstat" class="mute"></div>
-    <div class="row"><input id="memq" placeholder="Ask memory, e.g. which payments were held?" size="60">
+    <div class="formrow"><input id="memq" placeholder="Ask memory, e.g. which payments were held?" style="flex:1 1 260px">
       <button id="memgo">Search</button><span class="mute">needs the admin token (uses the model)</span></div>
     <div id="memres"></div>
   </section>
@@ -502,7 +516,7 @@ async function loadCode(name) {
   }
   const d = await (await fetch("/api/code?file=" + encodeURIComponent(name))).json();
   $("codemeta").textContent = d.error || (d.path + " | " + d.lines + " lines");
-  $("codeview").textContent = d.error ? "" : d.code.split("\n").map((l, i) => String(i + 1).padStart(4) + "  " + l).join("\n");
+  $("codeview").textContent = d.error ? "" : d.code.split("\\n").map((l, i) => String(i + 1).padStart(4) + "  " + l).join("\\n");
 }
 const TABS = ["pay", "inv", "mem", "code", "db"];
 function tab(name) {
