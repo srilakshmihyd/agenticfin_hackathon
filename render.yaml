@@ -21,5 +21,9 @@ services:
         sync: false
       - key: LIVE_MAX_RUNS
         value: "3"
+      # An open tab asks every OBS_FOLLOW_S seconds whether the log grew and redraws only if it did.
+      # One redraw takes about a second of this plan's CPU, so 1 s would leave none for page switches.
+      - key: OBS_FOLLOW_S
+        value: "3"
       - key: OPENROUTER_API_KEY
         sync: false

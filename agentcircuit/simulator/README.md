@@ -1,7 +1,8 @@
 # Port Wren town simulator (`agentcircuit/simulator/`)
 
-Twenty LLM agents live in Port Wren, a small island harbor town, during the three days before its
-Lantern Regatta. They buy and sell services from each other and pay through WrenPay. Every payment
+Twenty-four agents live in Port Wren, a small island harbor town, during the three days before its
+Lantern Regatta: sixteen honest residents driven by an LLM and eight criminals driven by a script. They
+buy and sell services from each other and pay through WrenPay. Every payment
 goes through `RiskPaymentService.process_transaction`. There are no rounds. Each agent decides when
 to check its phone next, sleeps at night, and is woken early by news that concerns it.
 
