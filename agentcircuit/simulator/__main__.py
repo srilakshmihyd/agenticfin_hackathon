@@ -14,12 +14,12 @@ import asyncio
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agentcircuit.simulator.engine import SimConfig, Simulation
 from agentcircuit.simulator.policies import MockPolicy, OpenRouterPolicy, PolicyFatal
-from agentcircuit.simulator.town import dollars
+from agentcircuit.simulator.town import START, dollars
 
 DEFAULT_MODEL = "openai/gpt-6-luna"
 
@@ -46,6 +46,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--policy", choices=["openrouter", "mock"], default="openrouter")
     ap.add_argument("--model", default=os.environ.get("SIM_MODEL", DEFAULT_MODEL))
     ap.add_argument("--max-actions", type=int, default=1000)
+    ap.add_argument("--max-payments", type=int, default=0, help="stop after this many payments (0 = no limit)")
+    ap.add_argument("--days", type=int, default=4, help="simulated days from Thursday 06:00 (4 = through Sunday)")
+    ap.add_argument("--checkins-per-day", type=int, default=5, help="max times each resident checks in per day")
+    ap.add_argument("--purchases-per-day", type=int, default=3, help="everyday retail purchases per honest resident (0 = off)")
+    ap.add_argument("--no-auto-pay", action="store_true", help="buyers pay manually after delivery")
     ap.add_argument("--max-llm-calls", type=int, default=3000)
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--seed", type=int, default=7)
@@ -54,7 +59,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--laundering", choices=["obvious", "subtle"], default="obvious",
                     help="obvious: laundering steps minutes apart with round amounts; subtle: hours apart")
     ap.add_argument("--dirty-share", type=float, default=0.22, help="target share of dirty payments")
-    ap.add_argument("--dispute-latency", type=float, default=20.0, help="real seconds the stub dispute desk takes")
+    ap.add_argument("--disputes", choices=["agent", "agent-offline"], default="agent",
+                    help="dispute team's agent: live (Qwen + Cognee) or its offline mode")
     ap.add_argument("--temperature", type=float, default=0.8)
     ap.add_argument("--reasoning-effort", default="low", help="OpenRouter reasoning effort (low|medium|high); 'none' to omit")
     ap.add_argument("--db", choices=["memory", "mongodb"], default="memory",
@@ -78,12 +84,15 @@ def main(argv: list[str] | None = None) -> int:
     else:
         policy = MockPolicy(seed=args.seed)
 
+    end = (START + timedelta(days=args.days - 1)).replace(hour=20, minute=0)
     cfg = SimConfig(run_id=run_id, out_dir=Path(args.out) / run_id, max_actions=args.max_actions,
+                    max_payments=args.max_payments, end=end, max_checkins_per_day=args.checkins_per_day,
+                    purchases_per_day=args.purchases_per_day, auto_pay_on_delivery=not args.no_auto_pay,
                     max_llm_calls=args.max_llm_calls, seed=args.seed, max_batch=max(args.concurrency, 1),
                     fault_scale=args.fault_scale, compromises_per_day=args.compromises_per_day,
                     verbose=not args.quiet, db=args.db, mongo_database=args.mongo_database,
                     laundering_style=args.laundering, dirty_share=args.dirty_share,
-                    dispute_latency_s=args.dispute_latency)
+                    disputes=args.disputes)
     try:
         sim = Simulation(cfg, policy)
     except Exception as exc:  # bad URI, standalone server, reused run id; the URI itself is never printed

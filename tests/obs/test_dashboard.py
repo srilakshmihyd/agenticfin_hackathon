@@ -1,4 +1,4 @@
-"""The page itself: green on a clean run, red on a faulty one, and identical for live and recorded."""
+"""The pages themselves: green on a clean run, red on a faulty one, and identical for live and recorded."""
 
 import shutil
 
@@ -7,9 +7,12 @@ from helpers import clean_run, make_run  # noqa: F401  (clean_run is a fixture)
 from streamlit.testing.v1 import AppTest
 
 
-def open_dashboard(runs_dir, monkeypatch):
+def open_dashboard(runs_dir, monkeypatch, page="together"):
+    """One page of the dashboard. The checks banner and the full trace picker are on "together"."""
     monkeypatch.setenv("OBS_RUNS_DIR", str(runs_dir))
-    return AppTest.from_file("../../dashboard.py", default_timeout=30).run()
+    at = AppTest.from_file("../../dashboard.py", default_timeout=30)
+    at.query_params["page"] = page
+    return at.run()
 
 
 def rendered(at):
@@ -60,9 +63,25 @@ def test_picking_a_frozen_agent_shows_the_rule_the_cycle_and_the_trace(clean_run
 
 def test_picking_a_retried_dispute_shows_both_qwen_exchanges_and_the_validation(clean_run, tmp_path, monkeypatch):
     shutil.copy(clean_run[0], tmp_path / "run.jsonl")
-    at = open_dashboard(tmp_path, monkeypatch)
-    at.selectbox(key="group").select("Disputes").run()
-    retried = next(o for o in at.selectbox(key="pick").options if "retried" in o)
-    at.selectbox(key="pick").select(retried).run()
+    at = open_dashboard(tmp_path, monkeypatch, "disputes")
+    retried = next(o for o in at.selectbox(key="dispute_pick").options if "retried" in o)
+    at.selectbox(key="dispute_pick").select(retried).run()
     assert len(at.expander) == 2 and len(at.json) == 4
     assert "invalid" in at.warning[0].value and "Dispute outcome" in " ".join(m.value for m in at.markdown)
+
+
+@pytest.mark.parametrize("page", ["town", "risk", "disputes", "together", "debug"])
+def test_every_page_renders_a_run_that_has_no_simulator_directory(page, clean_run, tmp_path, monkeypatch):
+    shutil.copy(clean_run[0], tmp_path / "run.jsonl")
+    at = open_dashboard(tmp_path, monkeypatch, page)
+    assert not at.exception and not at.error
+    if page == "town":
+        assert "no simulator log" in at.info[0].value
+
+
+def test_the_first_page_is_the_town_and_an_unknown_page_name_falls_back_to_it(clean_run, tmp_path, monkeypatch):
+    shutil.copy(clean_run[0], tmp_path / "run.jsonl")
+    monkeypatch.setenv("OBS_RUNS_DIR", str(tmp_path))
+    plain = AppTest.from_file("../../dashboard.py", default_timeout=30).run()
+    assert "**Town simulator.**" in plain.markdown[0].value
+    assert "**Town simulator.**" in open_dashboard(tmp_path, monkeypatch, "nope").markdown[0].value

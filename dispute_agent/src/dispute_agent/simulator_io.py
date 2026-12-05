@@ -51,6 +51,8 @@ class SimulatorAccount(StrictModel):
     account_id: str
     status: str
     restriction_reason: str = ""
+    # Whether the evidence behind the current restriction was verified by the bank.
+    restriction_evidence_status: str = "UNKNOWN"  # VALID | INVALID | UNKNOWN
 
     @field_validator("account_id")
     @classmethod
@@ -58,6 +60,35 @@ class SimulatorAccount(StrictModel):
         if not value.startswith("acct-"):
             raise ValueError("agent account IDs must start with 'acct-'")
         return value
+
+
+class SimulatorLedger(StrictModel):
+    """Bank reconciliation of the cited payment (observed facts, optional)."""
+
+    status: str = "INCOMPLETE"  # MATCH | CONFIRMED_ERROR | INCOMPLETE
+    authorization: str = "UNKNOWN"  # AUTHORIZED | UNAUTHORIZED | UNKNOWN | CONFLICTING
+    identity_verified: bool = False
+    issues: tuple[str, ...] = ()
+    detail: str = ""
+
+
+class SimulatorRisk(StrictModel):
+    """Outcome of the risk service's own review of the cited payment (optional)."""
+
+    assessment_status: str = "INCOMPLETE"  # VALID | INVALID | INCOMPLETE
+    risk_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    verified_patterns: tuple[str, ...] = ()
+    detail: str = ""
+
+
+class SimulatorDelivery(StrictModel):
+    """Delivery record for the job the payment was for (optional)."""
+
+    status: str = "INCOMPLETE"  # NOT_DELIVERED | DELIVERED | INCOMPLETE | CONFLICTING
+    evidence_verified: bool = False
+    promised_by: Optional[str] = None
+    delivered_at: Optional[str] = None
+    detail: str = ""
 
 
 class SimulatorEvidence(StrictModel):
@@ -76,6 +107,11 @@ class SimulatorDisputeInput(StrictModel):
     payment: Optional[SimulatorPayment] = None
     account: SimulatorAccount
     evidence: tuple[SimulatorEvidence, ...] = ()
+    # Optional structured facts. When present they feed the case snapshot the decision
+    # engine reads; when absent the snapshot stays INCOMPLETE/UNKNOWN as before.
+    ledger: Optional[SimulatorLedger] = None
+    risk: Optional[SimulatorRisk] = None
+    delivery: Optional[SimulatorDelivery] = None
 
     @field_validator("complainant_id")
     @classmethod
@@ -169,7 +205,7 @@ def to_agent_inputs(
         account_id=message.account.account_id,
         owner_id=message.complainant_id,
         status=message.account.status,
-        restriction_evidence_status="UNKNOWN",
+        restriction_evidence_status=message.account.restriction_evidence_status,
         restriction_reason=message.account.restriction_reason,
     )
     evidence = tuple(
@@ -196,9 +232,9 @@ def to_agent_inputs(
     snapshot = CaseSnapshot(
         payment=payment,
         accounts=(account,),
-        ledger=LedgerSnapshot(),
-        risk=RiskSnapshot(),
-        delivery=DeliverySnapshot(),
+        ledger=LedgerSnapshot(**message.ledger.model_dump()) if message.ledger else LedgerSnapshot(),
+        risk=RiskSnapshot(**message.risk.model_dump()) if message.risk else RiskSnapshot(),
+        delivery=DeliverySnapshot(**message.delivery.model_dump()) if message.delivery else DeliverySnapshot(),
         authorized_complainants=(message.complainant_id,),
     )
     return request, snapshot, ReadOnlyCaseStore(snapshot, run_id=message.run_id)

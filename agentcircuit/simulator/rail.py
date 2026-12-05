@@ -134,7 +134,8 @@ class PaymentRail:
 
     def pay(self, sender: str, receiver: str, amount_cents: int, memo: str, *,
             job_id: Optional[str] = None, initiated_by: str = "owner",
-            inject_faults: bool = True, truth: Optional[dict[str, Any]] = None) -> list[PaymentRecord]:
+            inject_faults: bool = True, truth: Optional[dict[str, Any]] = None,
+            default_scheme: Optional[str] = None) -> list[PaymentRecord]:
         """`truth` (scripted crimes only) sets the ground truth directly:
         {label, scheme, case_id, stage, pattern}."""
         if receiver not in self.accounts:
@@ -155,13 +156,14 @@ class PaymentRail:
         # On a duplicate the original is correct; only the second submission is the error.
         first = self._submit(sender, actual_receiver, actual_amount, memo, job_id, initiated_by,
                              intended_receiver=receiver, intended_amount=amount_cents,
-                             fault=None if fault == "duplicate" else fault, truth=truth)
+                             fault=None if fault == "duplicate" else fault, truth=truth,
+                             default_scheme=default_scheme)
         out = [first]
         if fault == "duplicate":
             # Client retry bug: the same payment is submitted again under a new idempotency key.
             out.append(self._submit(sender, actual_receiver, actual_amount, memo, job_id, initiated_by,
                                     intended_receiver=receiver, intended_amount=amount_cents, fault="duplicate",
-                                    truth=truth))
+                                    truth=truth, default_scheme=default_scheme))
         return out
 
     def _draw_fault(self) -> Optional[str]:
@@ -176,7 +178,8 @@ class PaymentRail:
 
     def _submit(self, sender: str, receiver: str, amount: int, memo: str, job_id: Optional[str],
                 initiated_by: str, *, intended_receiver: str, intended_amount: int,
-                fault: Optional[str], truth: Optional[dict[str, Any]] = None) -> PaymentRecord:
+                fault: Optional[str], truth: Optional[dict[str, Any]] = None,
+                default_scheme: Optional[str] = None) -> PaymentRecord:
         self._seq += 1
         now = self.clock()
         s_acct, r_acct = self.accounts[sender], self.accounts[receiver]
@@ -217,14 +220,15 @@ class PaymentRail:
             unauthorized=initiated_by == "attacker",
             hidden_from_receiver=fault == "lost_notice" and decision.decision.value == "APPROVED",
         )
-        self._relabel(rec, truth)
+        self._relabel(rec, truth, default_scheme)
         self.payments[rec.payment_id] = rec
         self._emit_label(rec)
         return rec
 
     # --------------------------------------------------------------- labels
 
-    def _relabel(self, rec: PaymentRecord, truth: Optional[dict[str, Any]] = None) -> None:
+    def _relabel(self, rec: PaymentRecord, truth: Optional[dict[str, Any]] = None,
+                 default_scheme: Optional[str] = None) -> None:
         """Ground truth follows the money, not just the roles."""
         if truth:  # scripted crime: the crime engine knows exactly what this payment is
             rec.label, rec.scheme = truth.get("label", "fraud"), truth.get("scheme")
@@ -242,7 +246,7 @@ class PaymentRail:
         elif r_role == "thief":  # buying from Rook moves the proceeds of theft
             rec.label, rec.scheme, rec.stage, rec.pattern = "fraud", "stolen_goods_sale", "placement", "stolen_goods"
         else:
-            rec.label, rec.scheme = "legit", None
+            rec.label, rec.scheme = "legit", default_scheme
 
     def _emit_label(self, rec: PaymentRecord) -> None:
         self._emit(event_type="ground_truth.label", trace_id=rec.trace_id, transaction_id=rec.payment_id,
