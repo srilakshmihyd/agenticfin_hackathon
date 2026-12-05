@@ -1,8 +1,9 @@
 # Dispute Agent build plan
 
-This package is intentionally separate from `agentcircuit`. It accepts a read-only
-handoff payload and returns a recommendation. It never writes to the payment ledger
-or changes an account.
+This package is intentionally separate from `agentcircuit`. It accepts a simulator
+message and returns a binary decision. When explicitly enabled, its deterministic
+executor applies approved refund, unfreeze, hold-cancellation and resubmission
+actions to the scoped MongoDB simulation run.
 
 ## Supported dispute types
 
@@ -23,12 +24,13 @@ handoff payload
     -> Qwen produces a cited JSON analysis
     -> deterministic confidence calculation
     -> deterministic decision rules
-    -> APPROVE or REJECT recommendation
+    -> APPROVE or REJECT decision
+    -> optional scoped MongoDB action transaction
 ```
 
-The LLM explains and organizes evidence. Python rules make the final recommendation.
-Any real refund, account recovery, or ledger correction must be executed by an
-authorized service outside this package.
+The LLM explains and organizes evidence. Python rules make the final decision. The
+deterministic Mongo executor applies only the explicit action objects returned by
+an approved decision.
 
 ## Components
 
@@ -40,13 +42,15 @@ authorized service outside this package.
 - `policy.py`: required Cognee client plus a protocol-compatible test simulator.
 - `workflow.py`: LangGraph tool-calling workflow.
 - `scoring.py`: deterministic confidence calculation.
-- `decision.py`: deterministic approve/reject/review rules.
+- `decision.py`: deterministic approve/reject rules.
+- `mongo_actions.py`: transactional, idempotent MongoDB executor for all public actions.
 - `simulator.py`: runs the scenario catalog.
 - `scenarios/scenarios.json`: test cases for all five dispute types.
 
 ## Safety rules
 
-- The LLM cannot mutate accounts, payments or the ledger.
+- The LLM cannot mutate accounts, payments or the ledger. Only the deterministic,
+  run-scoped action executor may apply approved action objects.
 - Tool arguments are validated and scoped to the current payment.
 - A report may cite only evidence and policies returned by tools.
 - Missing, unverified or conflicting facts fail closed to rejection.

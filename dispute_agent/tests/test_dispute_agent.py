@@ -1,8 +1,23 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
 import pytest
 
-from dispute_agent.contracts import Decision, DisputeType
+from agentcircuit.contracts import (
+    PaymentDecision as CorePaymentDecision,
+    PaymentRequest as CorePaymentRequest,
+    Transfer as CoreTransfer,
+)
+
+from dispute_agent.contracts import (
+    Action,
+    ConfidenceBreakdown,
+    Decision,
+    DisputeDecision,
+    DisputeType,
+)
 from dispute_agent.policy import (
     APPROVED_EMBEDDING_DIMENSIONS,
     APPROVED_EMBEDDING_MODEL,
@@ -27,8 +42,454 @@ from dispute_agent.tools import ToolContext, ToolError, ToolRegistry
 from dispute_agent.workflow import DisputeAgent
 from dispute_agent.contracts import AccountSnapshot, LedgerSnapshot, RiskSnapshot
 from dispute_agent.handoff import request_from_handoff, snapshot_from_handoff
+from dispute_agent.simulator_io import (
+    NON_PUBLIC_INTERNAL_ACTIONS,
+    PUBLIC_ACTION_MAP,
+    SimulatorActionType,
+    SimulatorDisputeInput,
+    SimulatorPayment,
+    PaymentStatus,
+    process_simulator_message,
+    to_simulator_output,
+)
+from dispute_agent.mongo_actions import MongoActionError, MongoActionExecutor
 
 SCENARIOS = load_scenarios()
+
+
+def _simulator_payload(payment_status="HELD"):
+    return {
+        "dispute_id": "D-7",
+        "run_id": "sim3-town-1000",
+        "filed_at": "2026-12-11T14:05:00Z",
+        "complainant_id": "acct-marisol",
+        "dispute_type": "FALSELY_FROZEN_ACCOUNT",
+        "complaint": "My account was frozen this morning. I only sell fish.",
+        "payment": {
+            "payment_id": "pay-123",
+            "sender_id": "acct-marisol",
+            "receiver_id": "acct-felix",
+            "amount_cents": 27500,
+            "status": payment_status,
+        },
+        "account": {
+            "account_id": "acct-marisol",
+            "status": "RESTRICTED",
+            "restriction_reason": "unresolved risk signals on pay-123",
+        },
+        "evidence": [{
+            "evidence_id": "ev-1",
+            "kind": "job_record",
+            "description": "J-12: Felix ordered fish for $275, delivered Thu 10:05",
+        }],
+    }
+
+
+@pytest.mark.parametrize("status", ["EXECUTED", "HELD", "REJECTED"])
+def test_simulator_input_accepts_all_payment_statuses(status):
+    message = SimulatorDisputeInput.model_validate(_simulator_payload(status))
+    assert message.payment is not None
+    assert message.payment.status is PaymentStatus(status)
+
+
+def test_simulator_input_accepts_account_only_freeze_dispute():
+    payload = _simulator_payload()
+    payload["payment"] = None
+    message = SimulatorDisputeInput.model_validate(payload)
+    assert message.payment is None
+
+
+def test_simulator_input_rejects_payment_null_for_payment_dispute():
+    payload = _simulator_payload()
+    payload["payment"] = None
+    payload["dispute_type"] = "PROCESSING_ERROR"
+    with pytest.raises(ValueError):
+        SimulatorDisputeInput.model_validate(payload)
+
+
+def test_simulator_output_matches_contract_and_refund_amount():
+    message = SimulatorDisputeInput.model_validate(_simulator_payload("EXECUTED"))
+    decision = DisputeDecision(
+        dispute_id="D-7",
+        dispute_type=DisputeType.UNAUTHORIZED_PAYMENT,
+        decision=Decision.APPROVE,
+        actions=(Action.APPROVE_DISPUTE, Action.REFUND_PAYMENT),
+        confidence=ConfidenceBreakdown(
+            evidence_support=1,
+            ledger_confirmation=1,
+            policy_support=1,
+            information_complete=1,
+            total=1,
+        ),
+        reason="Internal authorization evidence confirms an unauthorized payment.",
+        evidence_ids=("ev-1",),
+        policy_ids=("DSP-001", "DSP-005"),
+    )
+    output = to_simulator_output(
+        message,
+        decision,
+        decided_at=datetime(2026, 12, 11, 16, 40, tzinfo=timezone.utc),
+    ).model_dump(mode="json", exclude_none=True)
+    assert output["decision"] == "APPROVE"
+    assert output["actions"] == [{"type": "REFUND_PAYMENT", "amount_cents": 27500}]
+    assert output["decided_at"] == "2026-12-11T16:40:00Z"
+    assert output["evidence_ids"] == ["ev-1"]
+
+
+def test_account_only_message_runs_end_to_end_offline():
+    payload = _simulator_payload()
+    payload["payment"] = None
+    output = process_simulator_message(payload, production=False)
+    assert output.decision in (Decision.APPROVE, Decision.REJECT)
+    assert output.dispute_id == "D-7"
+
+
+def _nested(document, path):
+    value = document
+    for part in path.split("."):
+        value = value.get(part) if isinstance(value, dict) else None
+    return value
+
+
+class _FakeCollection:
+    def __init__(self, documents=()):
+        self.documents = list(documents)
+
+    def find_one(self, query, **_kwargs):
+        return next((doc for doc in self.documents if all(
+            _nested(doc, key) == value for key, value in query.items()
+        )), None)
+
+    def update_one(self, query, update, **_kwargs):
+        document = self.find_one(query)
+        if document is None:
+            return SimpleNamespace(matched_count=0, modified_count=0)
+        for path, value in update.get("$set", {}).items():
+            target = document
+            parts = path.split(".")
+            for part in parts[:-1]:
+                target = target.setdefault(part, {})
+            target[parts[-1]] = value
+        for path, value in update.get("$inc", {}).items():
+            target = document
+            parts = path.split(".")
+            for part in parts[:-1]:
+                target = target.setdefault(part, {})
+            target[parts[-1]] = target.get(parts[-1], 0) + value
+        for path, value in update.get("$push", {}).items():
+            target = document
+            parts = path.split(".")
+            for part in parts[:-1]:
+                target = target.setdefault(part, {})
+            target.setdefault(parts[-1], []).append(value)
+        return SimpleNamespace(matched_count=1, modified_count=1)
+
+    def insert_one(self, document, **_kwargs):
+        self.documents.append(document)
+        return SimpleNamespace(inserted_id=document["record_id"])
+
+
+class _FakeDatabase:
+    def __init__(self):
+        self.collections = {
+            "accounts": _FakeCollection([{
+                "simulation_run_id": "sim3-town-1000",
+                "record_id": "acct-marisol",
+                "data": {
+                    "account_id": "acct-marisol",
+                    "account_status": "RESTRICTED",
+                    "restriction_id": "rst-1",
+                    "currency": "USD",
+                    "balance_cents": 100000,
+                },
+            }, {
+                "simulation_run_id": "sim3-town-1000",
+                "record_id": "acct-felix",
+                "data": {
+                    "account_id": "acct-felix",
+                    "account_status": "ACTIVE",
+                    "restriction_id": None,
+                    "currency": "USD",
+                    "balance_cents": 50000,
+                },
+            }]),
+            "restrictions": _FakeCollection([{
+                "simulation_run_id": "sim3-town-1000",
+                "record_id": "rst-1",
+                "data": {"active": True},
+            }]),
+            "audit_events": _FakeCollection(),
+            "transactions": _FakeCollection([{
+                "simulation_run_id": "sim3-town-1000",
+                "record_id": "pay-123",
+                "data": {
+                    "run_id": "sim3-town-1000",
+                    "transaction_id": "pay-123",
+                    "idempotency_key": "original-key",
+                    "sender_id": "acct-marisol",
+                    "receiver_id": "acct-felix",
+                    "amount_cents": 27500,
+                    "currency": "USD",
+                    "timestamp": "2026-12-11T13:00:00+00:00",
+                },
+            }]),
+            "payment_requests": _FakeCollection([{
+                "simulation_run_id": "sim3-town-1000",
+                "record_id": "pay-123",
+                "data": {
+                    "run_id": "sim3-town-1000",
+                    "payment_id": "pay-123",
+                    "status": "APPROVED",
+                    "history": [],
+                    "request": {
+                        "sender_account_id": "acct-marisol",
+                        "receiver_account_id": "acct-felix",
+                        "amount_cents": 27500,
+                    },
+                },
+            }]),
+            "decisions": _FakeCollection([{
+                "simulation_run_id": "sim3-town-1000",
+                "record_id": "pay-123",
+                "data": {
+                    "run_id": "sim3-town-1000",
+                    "payment_id": "pay-123",
+                    "decision": "APPROVED",
+                    "execution": "EXECUTED",
+                },
+            }]),
+            "hold_queue": _FakeCollection(),
+            "investigations": _FakeCollection(),
+            "idempotency_keys": _FakeCollection(),
+        }
+
+    def __getitem__(self, name):
+        return self.collections[name]
+
+
+def test_approved_unfreeze_updates_scoped_mongo_account_and_is_idempotent():
+    message = SimulatorDisputeInput.model_validate(_simulator_payload())
+    decision = DisputeDecision(
+        dispute_id="D-7",
+        dispute_type=DisputeType.FALSELY_FROZEN_ACCOUNT,
+        decision=Decision.APPROVE,
+        actions=(Action.APPROVE_DISPUTE, Action.UNFREEZE_ACCOUNT),
+        confidence=ConfidenceBreakdown(
+            evidence_support=1, ledger_confirmation=1, policy_support=1,
+            information_complete=1, total=1,
+        ),
+        reason="Verified bank facts establish that the restriction is invalid.",
+        evidence_ids=("ev-1",),
+        policy_ids=("DSP-003", "DSP-005"),
+    )
+    output = to_simulator_output(message, decision)
+    database = _FakeDatabase()
+    executor = MongoActionExecutor(database, use_transactions=False)
+    first = executor.apply(message, output)
+    second = executor.apply(message, output)
+    account = database["accounts"].documents[0]["data"]
+    restriction = database["restrictions"].documents[0]["data"]
+    assert account["account_status"] == "ACTIVE" and account["restriction_id"] is None
+    assert restriction["active"] is False and restriction["dispute_id"] == "D-7"
+    assert first[0].changed is True and second[0].changed is False
+    assert len(database["audit_events"].documents) == 1
+
+
+def test_approved_refund_reverses_balances_and_writes_ledger_once():
+    payload = _simulator_payload("EXECUTED")
+    payload["dispute_type"] = "UNAUTHORIZED_PAYMENT"
+    message = SimulatorDisputeInput.model_validate(payload)
+    decision = DisputeDecision(
+        dispute_id="D-7",
+        dispute_type=DisputeType.UNAUTHORIZED_PAYMENT,
+        decision=Decision.APPROVE,
+        actions=(Action.APPROVE_DISPUTE, Action.REFUND_PAYMENT),
+        confidence=ConfidenceBreakdown(
+            evidence_support=1, ledger_confirmation=1, policy_support=1,
+            information_complete=1, total=1,
+        ),
+        reason="The payment was unauthorized.",
+        evidence_ids=("ev-1",),
+        policy_ids=("DSP-001", "DSP-005"),
+    )
+    output = to_simulator_output(message, decision)
+    database = _FakeDatabase()
+    executor = MongoActionExecutor(database, use_transactions=False)
+    first = executor.apply(message, output)
+    second = executor.apply(message, output)
+    accounts = {doc["record_id"]: doc["data"] for doc in database["accounts"].documents}
+    assert accounts["acct-marisol"]["balance_cents"] == 127500
+    assert accounts["acct-felix"]["balance_cents"] == 22500
+    assert len(database["transactions"].documents) == 2
+    assert len(database["payment_requests"].documents) == 2
+    assert len(database["decisions"].documents) == 2
+    assert len(database["idempotency_keys"].documents) == 1
+    assert first[0].changed is True and second[0].changed is False
+    refund_request = CorePaymentRequest.model_validate(
+        database["payment_requests"].documents[-1]["data"]["request"]
+    )
+    CoreTransfer.model_validate(database["transactions"].documents[-1]["data"])
+    CorePaymentDecision.model_validate(database["decisions"].documents[-1]["data"])
+    stored_key = database["idempotency_keys"].documents[0]["data"]
+    assert stored_key["fingerprint"] == refund_request.fingerprint()
+
+
+def test_cancel_hold_and_allow_resubmission_update_all_payment_records():
+    payload = _simulator_payload("HELD")
+    payload["dispute_type"] = "FALSELY_FLAGGED_PAYMENT"
+    message = SimulatorDisputeInput.model_validate(payload)
+    decision = DisputeDecision(
+        dispute_id="D-7",
+        dispute_type=DisputeType.FALSELY_FLAGGED_PAYMENT,
+        decision=Decision.APPROVE,
+        actions=(
+            Action.APPROVE_DISPUTE,
+            Action.CANCEL_HELD_PAYMENT,
+            Action.ALLOW_RESUBMISSION,
+        ),
+        confidence=ConfidenceBreakdown(
+            evidence_support=1, ledger_confirmation=1, policy_support=1,
+            information_complete=1, total=1,
+        ),
+        reason="The original risk evidence is invalid.",
+        evidence_ids=("ev-1",),
+        policy_ids=("DSP-002", "DSP-005"),
+    )
+    output = to_simulator_output(message, decision)
+    database = _FakeDatabase()
+    database["payment_requests"].documents[0]["data"]["status"] = "HELD"
+    database["transactions"].documents.clear()
+    database["decisions"].documents[0]["data"].update(
+        decision="HELD", execution="NOT_EXECUTED", investigation_id="inv-123"
+    )
+    database["hold_queue"].documents.append({
+        "simulation_run_id": "sim3-town-1000",
+        "record_id": "pay-123",
+        "data": {"payment_id": "pay-123", "status": "PENDING"},
+    })
+    database["investigations"].documents.append({
+        "simulation_run_id": "sim3-town-1000",
+        "record_id": "inv-123",
+        "data": {"investigation_id": "inv-123", "status": "OPEN"},
+    })
+    executor = MongoActionExecutor(database, use_transactions=False)
+    first = executor.apply(message, output)
+    second = executor.apply(message, output)
+    payment = database["payment_requests"].documents[0]["data"]
+    stored_decision = database["decisions"].documents[0]["data"]
+    queue = database["hold_queue"].documents[0]["data"]
+    investigation = database["investigations"].documents[0]["data"]
+    assert payment["status"] == "REJECTED" and payment["resubmission_allowed"] is True
+    assert stored_decision["decision"] == "REJECTED"
+    assert stored_decision["execution"] == "NOT_EXECUTED"
+    assert queue["status"] == "DONE" and queue["outcome"] == "REJECT"
+    assert investigation["status"] == "COMPLETE"
+    assert investigation["enforcement"]["action"] == "REJECT"
+    assert [item.changed for item in first] == [True, True]
+    assert [item.changed for item in second] == [False, False]
+
+
+def test_refund_fails_closed_when_payee_cannot_cover_amount():
+    payload = _simulator_payload("EXECUTED")
+    payload["dispute_type"] = "UNAUTHORIZED_PAYMENT"
+    message = SimulatorDisputeInput.model_validate(payload)
+    decision = DisputeDecision(
+        dispute_id="D-7",
+        dispute_type=DisputeType.UNAUTHORIZED_PAYMENT,
+        decision=Decision.APPROVE,
+        actions=(Action.APPROVE_DISPUTE, Action.REFUND_PAYMENT),
+        confidence=ConfidenceBreakdown(
+            evidence_support=1, ledger_confirmation=1, policy_support=1,
+            information_complete=1, total=1,
+        ),
+        reason="The payment was unauthorized.",
+    )
+    database = _FakeDatabase()
+    database["accounts"].documents[1]["data"]["balance_cents"] = 100
+    with pytest.raises(MongoActionError, match="insufficient balance"):
+        MongoActionExecutor(database, use_transactions=False).apply(
+            message, to_simulator_output(message, decision)
+        )
+    assert database["accounts"].documents[0]["data"]["balance_cents"] == 100000
+    assert database["accounts"].documents[1]["data"]["balance_cents"] == 100
+
+
+def test_cancel_hold_fails_closed_when_payment_is_not_held():
+    payload = _simulator_payload("HELD")
+    payload["dispute_type"] = "FALSELY_FLAGGED_PAYMENT"
+    message = SimulatorDisputeInput.model_validate(payload)
+    decision = DisputeDecision(
+        dispute_id="D-7",
+        dispute_type=DisputeType.FALSELY_FLAGGED_PAYMENT,
+        decision=Decision.APPROVE,
+        actions=(Action.APPROVE_DISPUTE, Action.CANCEL_HELD_PAYMENT),
+        confidence=ConfidenceBreakdown(
+            evidence_support=1, ledger_confirmation=1, policy_support=1,
+            information_complete=1, total=1,
+        ),
+        reason="The hold was invalid.",
+    )
+    with pytest.raises(MongoActionError, match="not currently HELD"):
+        MongoActionExecutor(_FakeDatabase(), use_transactions=False).apply(
+            message, to_simulator_output(message, decision)
+        )
+
+
+def test_mongo_executor_covers_every_public_action_type():
+    assert set(MongoActionExecutor._ORDER) == set(SimulatorActionType)
+
+
+def test_every_internal_action_is_mapped_or_intentionally_non_public():
+    assert set(PUBLIC_ACTION_MAP) | set(NON_PUBLIC_INTERNAL_ACTIONS) == set(Action)
+    assert set(PUBLIC_ACTION_MAP.values()) == set(SimulatorActionType)
+
+
+def test_unauthorized_payment_that_never_executed_is_rejected_without_refund():
+    raw = {
+        "id": "unauth-held-no-money-moved",
+        "description": "Unauthorized claim on a held payment",
+        "dispute_type": "UNAUTHORIZED_PAYMENT",
+        "complaint": "I did not authorize this held payment.",
+        "payment": {"status": "HELD"},
+        "ledger": {"status": "MATCH", "authorization": "UNAUTHORIZED", "identity_verified": True},
+        "expected": "REJECT",
+    }
+    result = run_scenario(raw)
+    assert result.actual is Decision.REJECT
+    assert Action.REFUND_PAYMENT not in result.decision.actions
+
+
+def test_service_claim_on_rejected_payment_is_rejected_without_refund():
+    raw = {
+        "id": "service-rejected-no-money-moved",
+        "description": "Non-delivery claim on a rejected payment",
+        "dispute_type": "SERVICE_NOT_DELIVERED",
+        "complaint": "The service was not delivered.",
+        "payment": {"status": "REJECTED"},
+        "ledger": {"status": "MATCH", "authorization": "AUTHORIZED"},
+        "delivery": {"status": "NOT_DELIVERED", "evidence_verified": True},
+        "expected": "REJECT",
+    }
+    result = run_scenario(raw)
+    assert result.actual is Decision.REJECT
+    assert Action.REFUND_PAYMENT not in result.decision.actions
+
+
+def test_already_rejected_false_flag_allows_resubmission_without_cancel_again():
+    raw = {
+        "id": "flag-already-rejected",
+        "description": "Invalid risk evidence on an already rejected attempt",
+        "dispute_type": "FALSELY_FLAGGED_PAYMENT",
+        "complaint": "This payment was falsely rejected.",
+        "payment": {"status": "REJECTED"},
+        "ledger": {"status": "MATCH"},
+        "risk": {"assessment_status": "INVALID", "risk_score": 0.4},
+        "expected": "APPROVE",
+    }
+    result = run_scenario(raw)
+    assert result.actual is Decision.APPROVE
+    assert Action.ALLOW_RESUBMISSION in result.decision.actions
+    assert Action.CANCEL_HELD_PAYMENT not in result.decision.actions
 
 
 @pytest.mark.parametrize("raw", SCENARIOS, ids=[row["id"] for row in SCENARIOS])

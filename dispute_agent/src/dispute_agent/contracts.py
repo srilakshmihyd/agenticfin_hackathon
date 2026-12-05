@@ -46,12 +46,19 @@ class UploadedEvidence(StrictModel):
 class DisputeRequest(StrictModel):
     dispute_id: str
     run_id: str
-    payment_id: str
+    payment_id: Optional[str] = None
+    account_id: Optional[str] = None
     complainant_id: str
     complaint: str = Field(min_length=1, max_length=2_000)
     claimed_type: Optional[DisputeType] = None
     uploaded_evidence: tuple[UploadedEvidence, ...] = ()
     trace_id: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _has_case_target(self) -> "DisputeRequest":
+        if not self.payment_id and not self.account_id:
+            raise ValueError("payment_id or account_id is required")
+        return self
 
 
 class PaymentSnapshot(StrictModel):
@@ -97,7 +104,7 @@ class DeliverySnapshot(StrictModel):
 
 
 class CaseSnapshot(StrictModel):
-    payment: PaymentSnapshot
+    payment: Optional[PaymentSnapshot] = None
     accounts: tuple[AccountSnapshot, ...]
     ledger: LedgerSnapshot
     risk: RiskSnapshot

@@ -21,6 +21,16 @@ REQUIRED_TOOLS = frozenset({
     "verify_service_delivery", "get_uploaded_evidence", "search_policy"
 })
 
+ACCOUNT_DISPUTE_TOOLS = frozenset({
+    "get_account_status", "get_uploaded_evidence", "search_policy"
+})
+
+
+def required_tools(dispute_type: DisputeType) -> frozenset[str]:
+    if dispute_type is DisputeType.FALSELY_FROZEN_ACCOUNT:
+        return ACCOUNT_DISPUTE_TOOLS
+    return REQUIRED_TOOLS
+
 
 def calculate_confidence(
     dispute_type: DisputeType,
@@ -33,6 +43,10 @@ def calculate_confidence(
     risk = results.get("get_risk_evidence")
     account = results.get("get_account_status")
     delivery = results.get("verify_service_delivery")
+    uploaded = results.get("get_uploaded_evidence")
+    verified_bank_facts = bool(uploaded) and any(
+        item.get("verified") is True for item in uploaded.data.get("items", [])
+    )
 
     evidence = 0.0
     ledger_confirmation = 0.0
@@ -59,10 +73,13 @@ def calculate_confidence(
         ledger_confirmation = (
             1.0 if ledger and ledger.data.get("status") != "INCOMPLETE" else 0.5
         )
+    if verified_bank_facts and evidence < 1.0:
+        evidence = 1.0
 
     policy = results.get("search_policy")
     policy_support = 1.0 if policy and policy.policy_ids else 0.0
-    tool_coverage = len(REQUIRED_TOOLS.intersection(results)) / len(REQUIRED_TOOLS)
+    expected_tools = required_tools(dispute_type)
+    tool_coverage = len(expected_tools.intersection(results)) / len(expected_tools)
     information_complete = tool_coverage if analysis and citations_valid else tool_coverage * 0.4
     total = (
         evidence * WEIGHTS["evidence"]

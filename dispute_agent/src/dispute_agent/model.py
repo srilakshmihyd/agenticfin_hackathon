@@ -70,19 +70,30 @@ class SimulatedLLMProvider:
         request = self._request(messages)
         tool_messages = [m for m in messages if m.get("role") == "tool"]
         if not tool_messages:
-            payment_id = request["payment_id"]
+            payment_id = request.get("payment_id")
+            account_id = request.get("account_id")
             dispute_type = request["claimed_type"]
-            calls = (
-                ToolCall(call_id="llm-1", name="get_payment", arguments={"payment_id": payment_id}),
-                ToolCall(call_id="llm-2", name="get_account_status", arguments={"payment_id": payment_id}),
-                ToolCall(call_id="llm-3", name="verify_ledger", arguments={"payment_id": payment_id}),
-                ToolCall(call_id="llm-4", name="get_risk_evidence", arguments={"payment_id": payment_id}),
-                ToolCall(call_id="llm-5", name="verify_service_delivery", arguments={"payment_id": payment_id}),
-                ToolCall(call_id="llm-6", name="get_uploaded_evidence", arguments={"payment_id": payment_id}),
+            calls: list[ToolCall] = []
+            if payment_id:
+                calls.extend((
+                    ToolCall(call_id="llm-1", name="get_payment", arguments={"payment_id": payment_id}),
+                    ToolCall(call_id="llm-2", name="verify_ledger", arguments={"payment_id": payment_id}),
+                    ToolCall(call_id="llm-3", name="get_risk_evidence", arguments={"payment_id": payment_id}),
+                    ToolCall(call_id="llm-4", name="verify_service_delivery", arguments={"payment_id": payment_id}),
+                ))
+            if account_id:
+                calls.append(ToolCall(
+                    call_id="llm-5", name="get_account_status", arguments={"account_id": account_id}
+                ))
+            calls.extend((
+                ToolCall(
+                    call_id="llm-6", name="get_uploaded_evidence",
+                    arguments={"dispute_id": request["dispute_id"]},
+                ),
                 ToolCall(call_id="llm-7", name="search_policy", arguments={"dispute_type": dispute_type}),
-            )
+            ))
             self.requested_tools.extend(call.name for call in calls)
-            return LLMResponse(content=None, tool_calls=calls, total_tokens=50)
+            return LLMResponse(content=None, tool_calls=tuple(calls), total_tokens=50)
 
         results = {m["name"]: json.loads(m["content"]) for m in tool_messages}
         kind = DisputeType(request["claimed_type"])
@@ -134,14 +145,21 @@ class SimulatedLLMProvider:
         policy_ids = sorted({
             pid for result in results.values() for pid in result.get("policy_ids", [])
         })
-        facts = [
-            f"ledger_status={results['verify_ledger']['data']['status']}",
-            f"authorization={results['verify_ledger']['data']['authorization']}",
-            f"account_status={results['get_account_status']['data']['status']}",
-            f"risk_status={results['get_risk_evidence']['data']['assessment_status']}",
-            f"delivery_status={results['verify_service_delivery']['data']['status']}",
-            f"delivery_evidence_verified={results['verify_service_delivery']['data']['evidence_verified']}",
-        ]
+        facts = []
+        if "verify_ledger" in results:
+            facts.extend((
+                f"ledger_status={results['verify_ledger']['data']['status']}",
+                f"authorization={results['verify_ledger']['data']['authorization']}",
+            ))
+        if "get_account_status" in results:
+            facts.append(f"account_status={results['get_account_status']['data']['status']}")
+        if "get_risk_evidence" in results:
+            facts.append(f"risk_status={results['get_risk_evidence']['data']['assessment_status']}")
+        if "verify_service_delivery" in results:
+            facts.extend((
+                f"delivery_status={results['verify_service_delivery']['data']['status']}",
+                f"delivery_evidence_verified={results['verify_service_delivery']['data']['evidence_verified']}",
+            ))
         report = {
             "dispute_type": kind.value,
             "summary": f"The LLM reviewed {len(evidence_ids)} internal evidence records and Cognee policy context.",
@@ -225,14 +243,12 @@ class LiteLLMProvider:
         return None
 
     def classify(self, request: dict[str, Any], *, timeout_s: float) -> DisputeType:
+        if request.get("claimed_type"):
+            return DisputeType(request["claimed_type"])
         clear = self._clear_category(str(request.get("complaint", "")))
         if clear is not None:
             return clear
-        if request.get("claimed_type"):
-            # The LLM still validates the supplied category instead of trusting UI text.
-            allowed = [kind.value for kind in DisputeType]
-        else:
-            allowed = [kind.value for kind in DisputeType]
+        allowed = [kind.value for kind in DisputeType]
         prompt = {
             "role": "user",
             "content": json.dumps({

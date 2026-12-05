@@ -20,7 +20,7 @@ behavior, embedding enforcement and secret-free traces.
 
 ## Deterministic regression results
 
-Latest verified result: 147/147 scenarios and 164/164 tests passed.
+Latest verified result: 147/147 scenarios and 181/181 tests passed.
 
 | Metric | Score |
 | --- | ---: |
@@ -38,24 +38,23 @@ They prove code-path behavior, not production-model accuracy.
 
 ## Ragas results
 
-The last recorded Ragas 0.4.4 run evaluated four representative cases using
+Ragas 0.4.4 evaluated five representative cases using
 `Qwen3-30B-A3B-Instruct-2507` as the LLM judge:
 
 | Ragas metric | Score |
 | --- | ---: |
-| Faithfulness | 0.7262 |
-| Answer correctness | 0.6825 |
-| Context precision | 0.8816 |
-| Context recall | 0.9167 |
+| Faithfulness | 0.7810 |
+| Answer correctness | 0.6945 |
+| Context precision | 0.8199 |
+| Context recall | 1.0000 |
 
 Retrieval is strong. The lower faithfulness and answer-correctness scores indicate
 that explanation wording is the main improvement area. Approval/rejection remains
 guarded by deterministic evidence rules, citation validation and the 0.85 automatic
 decision threshold.
 
-The evaluator now samples all five dispute types. The stored scores above predate
-the new service-not-delivered case and the binary-only decision change, so they
-should be refreshed before reporting them as the current benchmark.
+The evaluator samples all five dispute types. All 20 metric evaluations completed
+successfully with no failures.
 
 ## Commands
 

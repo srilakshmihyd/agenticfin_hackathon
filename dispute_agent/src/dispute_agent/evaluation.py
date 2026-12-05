@@ -7,7 +7,7 @@ from statistics import mean
 from pydantic import BaseModel, ConfigDict, Field
 
 from dispute_agent.contracts import Decision, DisputeType
-from dispute_agent.scoring import REQUIRED_TOOLS
+from dispute_agent.scoring import required_tools
 from dispute_agent.simulator import build_case, load_scenarios
 from dispute_agent.store import ReadOnlyCaseStore
 from dispute_agent.workflow import DisputeAgent
@@ -63,7 +63,10 @@ def evaluate_scenarios() -> EvaluationReport:
 
         authorized = request.complainant_id in snapshot.authorized_complainants
         if authorized:
-            tool_scores.append(len(REQUIRED_TOOLS.intersection(trace.tool_calls)) / len(REQUIRED_TOOLS))
+            expected_tools = required_tools(decision.dispute_type)
+            tool_scores.append(
+                len(expected_tools.intersection(trace.tool_calls)) / len(expected_tools)
+            )
             citation_gate_hits += trace.citations_valid
             expected_policy = EXPECTED_POLICIES[decision.dispute_type]
             actual_policy = set(trace.policy_ids)

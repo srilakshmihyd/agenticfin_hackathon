@@ -1,9 +1,15 @@
 # Standalone Dispute Agent
 
 An evidence-grounded dispute investigator for five AgentCircuit dispute types,
-including paid services or goods that were not delivered.
-It is isolated from the existing risk/payment package and produces recommendations
-only.
+including paid services or goods that were not delivered. It is isolated from the
+existing risk/payment package. With `DISPUTE_APPLY_MONGO_ACTIONS=true`, an approved
+action is applied atomically to MongoDB: refunds reverse the executed transfer,
+unfreezes reactivate the account, held payments are cancelled, and resubmission is
+authorized on the old rejected attempt.
+
+The public simulator interface accepts one message per dispute and returns one
+binary decision message. See [`SIMULATOR_CONTRACT.md`](SIMULATOR_CONTRACT.md) for
+the exact input/output JSON and the `process_simulator_message` entry point.
 
 ## Run the simulations
 

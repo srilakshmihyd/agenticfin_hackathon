@@ -88,6 +88,7 @@ def build_case(raw: dict[str, Any]) -> tuple[DisputeRequest, CaseSnapshot]:
         dispute_id=f"dsp-{raw['id']}",
         run_id=payment.run_id,
         payment_id=payment.payment_id,
+        account_id=sender.account_id,
         complainant_id=raw.get("complainant_id", "agent-a"),
         complaint=raw["complaint"],
         claimed_type=kind,

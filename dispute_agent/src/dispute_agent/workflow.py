@@ -40,6 +40,9 @@ SYSTEM_PROMPT = (
     "Use every available tool, including Cognee policy search. Return JSON only with: "
     "dispute_type, summary, facts, evidence_ids, policy_ids, recommendation. "
     "Cite only IDs returned by tools. You cannot change accounts or move money. "
+    "Evidence items marked verified=true are facts supplied by the bank/simulator. "
+    "Evaluate those verified facts against the retrieved policy: recommend APPROVE only "
+    "when they establish the dispute; otherwise recommend REJECT. "
     "For SERVICE_NOT_DELIVERED, recommend APPROVE when verify_service_delivery returns "
     "status NOT_DELIVERED with evidence_verified true; recommend REJECT when it returns "
     "status DELIVERED with evidence_verified true; otherwise recommend REJECT. "
@@ -122,13 +125,16 @@ class DisputeAgent:
         request = self._request(state)
         errors: list[str] = []
         try:
-            self.store.payment(request.run_id, request.payment_id)
+            if request.payment_id is not None:
+                self.store.payment(request.run_id, request.payment_id)
+            if request.account_id is not None:
+                self.store.account_by_id(request.run_id, request.account_id)
             if not self.store.is_authorized_complainant(
                 request.run_id, request.payment_id, request.complainant_id
             ):
-                errors.append("complainant is not authorized for this payment")
+                errors.append("complainant is not authorized for this dispute")
         except CaseNotFound:
-            errors.append("payment not found in this run")
+            errors.append("payment or account not found in this run")
         request_for_model = request.model_dump(mode="json")
         request_for_model["claimed_type"] = self._kind(state).value
         messages = [
@@ -163,15 +169,20 @@ class DisputeAgent:
         completed = set(state.get("tool_results", {}))
         requested = {call["name"] for call in pending}
         request = self._request(state)
-        required = (
-            ("get_payment", {"payment_id": request.payment_id}),
-            ("get_account_status", {"payment_id": request.payment_id}),
-            ("verify_ledger", {"payment_id": request.payment_id}),
-            ("get_risk_evidence", {"payment_id": request.payment_id}),
-            ("verify_service_delivery", {"payment_id": request.payment_id}),
-            ("get_uploaded_evidence", {"payment_id": request.payment_id}),
+        required: list[tuple[str, dict[str, Any]]] = []
+        if request.payment_id is not None:
+            required.extend((
+                ("get_payment", {"payment_id": request.payment_id}),
+                ("verify_ledger", {"payment_id": request.payment_id}),
+                ("get_risk_evidence", {"payment_id": request.payment_id}),
+                ("verify_service_delivery", {"payment_id": request.payment_id}),
+            ))
+        if request.account_id is not None:
+            required.append(("get_account_status", {"account_id": request.account_id}))
+        required.extend((
+            ("get_uploaded_evidence", {"dispute_id": request.dispute_id}),
             ("search_policy", {"dispute_type": self._kind(state).value}),
-        )
+        ))
         for index, (name, arguments) in enumerate(required, start=1):
             if name not in completed and name not in requested:
                 pending.append({

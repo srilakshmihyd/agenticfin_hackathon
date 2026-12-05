@@ -82,6 +82,7 @@ def request_from_handoff(
         dispute_id=dispute_id,
         run_id=run_id,
         payment_id=handoff.transaction_id,
+        account_id=handoff.transaction.sender_id,
         complainant_id=handoff.complainant_id,
         complaint=handoff.complaint,
         claimed_type=claimed_type,
