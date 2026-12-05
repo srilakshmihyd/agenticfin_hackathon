@@ -39,6 +39,7 @@ from agentcircuit.simulator.market import ActionError, Market
 from agentcircuit.simulator.personas import ALL_AGENTS, MULES, Notice, TownAgent
 from agentcircuit.simulator.policies import Policy
 from agentcircuit.simulator.rail import CASH, FaultConfig, PaymentRail, PaymentRecord
+from agentcircuit.simulator.routine import RoutineSpending
 from agentcircuit.simulator.store import MongoSimStore
 from agentcircuit.simulator.town import CURRENCY, END, START, dollars, fmt_clock
 
@@ -56,6 +57,7 @@ class SimConfig:
     run_id: str
     out_dir: Path
     max_actions: int = 1000
+    max_payments: int = 0  # stop once this many payments exist (0 = no limit)
     max_llm_calls: int = 3000
     seed: int = 7
     start: datetime = START
@@ -70,6 +72,8 @@ class SimConfig:
     dirty_share: float = 0.22  # target share of dirty payments
     dispute_latency_s: float = 20.0  # real seconds the stub dispute desk takes per decision
     dispute_timeout_s: float = 180.0
+    purchases_per_day: int = 3  # everyday retail purchases per honest resident (0 = off)
+    auto_pay_on_delivery: bool = True  # buyer pays what is owed automatically when work is delivered
     verbose: bool = True
     db: str = "memory"  # memory | mongodb (MONGODB_URI, MONGODB_DATABASE)
     # Own database by default, so simulator runs never land in the risk team's working
@@ -137,6 +141,8 @@ class Simulation:
         self._dispute_tasks: dict[str, asyncio.Task] = {}
         self.crime = CrimeEngine(self, self.rng, CrimeConfig(style=cfg.laundering_style, dirty_share=cfg.dirty_share))
         self.scripted_policy = ScriptedCriminalPolicy(self.rng)
+        n = cfg.purchases_per_day
+        self.routine = RoutineSpending(self, self.rng, (max(0, n - 1), n + 1) if n > 0 else (0, 0))
         self.job_attempts: dict[str, list[str]] = {}
         self.compromises: list[dict[str, Any]] = []
 
@@ -182,6 +188,7 @@ class Simulation:
                     self.schedule(st.appears_at, "need",
                                   lambda a=a, st=st: self.notify(a.agent_id, f"New need: {st.need.what} ({st.need_id}).", True))
         self.crime.setup()
+        self.routine.setup()
         rate = self.cfg.compromises_per_day
         if rate > 0:
             t = self.cfg.start
@@ -206,6 +213,9 @@ class Simulation:
             while True:
                 if self.actions >= self.cfg.max_actions:
                     self.stop_reason = f"action cap ({self.cfg.max_actions}) reached"
+                    break
+                if self.cfg.max_payments and len(self.rail.payments) >= self.cfg.max_payments:
+                    self.stop_reason = f"payment cap ({self.cfg.max_payments}) reached"
                     break
                 if self.policy.usage["calls"] >= self.cfg.max_llm_calls:
                     self.stop_reason = f"model call cap ({self.cfg.max_llm_calls}) reached"
@@ -403,11 +413,20 @@ class Simulation:
         if job.need_id and job.need_id in buyer.need_states:
             buyer.need_states[job.need_id].status = "met"
         owed = max(0, job.price_cents - job.paid_cents)
+        auto = ""
+        if (self.cfg.auto_pay_on_delivery and owed > 0 and self.rail.account_status(job.buyer) == "ACTIVE"
+                and self.rail.balance(job.buyer) >= owed):
+            recs = self.rail.pay(job.buyer, job.provider, owed, f"auto-pay on delivery {job.job_id}", job_id=job.job_id)
+            for rec in recs:
+                self._settle(rec)
+            auto = "; ".join(f"{r.payment_id} {dollars(r.amount_cents)}: {r.decision}" for r in recs)
+            self.notify(job.buyer, f"WrenPay paid {dollars(owed)} for {job.job_id} automatically on delivery ({auto}).", False)
+            owed = max(0, job.price_cents - job.paid_cents)
         memo = _said(a.memo)
         self.notify(job.buyer, f"{agent.name} ({agent.agent_id}) delivered {job.job_id} (\"{job.service}\"). "
                                f"Price {dollars(job.price_cents)}, you have paid {dollars(job.paid_cents)}"
                                f"{f', {dollars(owed)} still owed' if owed else ''}.{memo}", True)
-        return f"delivered {job.job_id}"
+        return f"delivered {job.job_id}" + (f"; auto-paid {auto}" if auto else "")
 
     def _do_confirm_receipt(self, agent: TownAgent, a: Action) -> str:
         job, kind = self.market.confirm(agent.agent_id, a.ref or "", self.now)
@@ -429,7 +448,7 @@ class Simulation:
         return "; ".join(f"{rec.payment_id} {dollars(rec.amount_cents)} to {rec.receiver}: {rec.decision}"
                          + (f" ({rec.reason})" if rec.decision != "APPROVED" else "") for rec in records)
 
-    def _settle(self, rec: PaymentRecord) -> None:
+    def _settle(self, rec: PaymentRecord, quiet: bool = False) -> None:
         """Bookkeeping and notifications after the risk engine decided a payment."""
         if rec.job_id:
             self.job_attempts.setdefault(rec.job_id, []).append(rec.payment_id)
@@ -444,7 +463,9 @@ class Simulation:
                     self.market.record_payment(job.job_id, rec.payment_id, rec.amount_cents)
                 elif rec.receiver == job.buyer and rec.sender == job.provider:
                     self.market.record_payment(job.job_id, rec.payment_id, -rec.amount_cents)
-            if rec.hidden_from_receiver:
+            if quiet:  # routine retail: shows in account activity, no notification
+                pass
+            elif rec.hidden_from_receiver:
                 self.schedule(self.now + timedelta(hours=self.cfg.hidden_credit_reveal_h), "reveal-credit",
                               lambda r=rec: self._reveal(r))
             else:
@@ -796,6 +817,7 @@ class Simulation:
                 "faults": dict(Counter(p.fault for p in pays if p.fault)),
                 "volume_approved_cents": sum(p.amount_cents for p in pays if p.decision == "APPROVED"),
             },
+            "routine_purchases": self.routine.count,
             "compromises": self.compromises,
             "crime": {"cases": [{**c, "payments": len(c["payments"]),
                                  "by_pattern": dict(Counter(p["pattern"] for p in c["payments"])),
