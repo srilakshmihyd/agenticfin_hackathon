@@ -72,6 +72,13 @@ def test_risk_reports_dollars_by_what_each_payment_really_was(tmp_path):
     assert (fraud["n"], fraud["amount"], fraud["approved"], fraud["blocked"]) == (
         2, 280.0, {"n": 1, "amount": 250.0}, {"n": 1, "amount": 30.0})
     assert (customers["n"], customers["blocked"]) == (2, {"n": 1, "amount": 40.0})  # the refund is not a customer's
+    # Blocked splits into final rejections and holds: the layering payment is still on hold, and the
+    # customer's payment was held and then rejected.
+    assert (fraud["rejected"], fraud["held"]) == ({"n": 0, "amount": 0}, {"n": 1, "amount": 30.0})
+    assert (customers["rejected"], customers["held"]) == ({"n": 1, "amount": 40.0}, {"n": 0, "amount": 0})
+    # The refund the dispute desk ordered is counted on its own, so a blocked one is visible.
+    refunds = r["totals"]["refunds"]
+    assert (refunds["n"], refunds["blocked"], refunds["held"]["n"]) == (1, {"n": 1, "amount": 250.0}, 1)
     assert [(x["class"], x["what"], x["n"], x["blocked"]["n"]) for x in r["by_truth"]] == [
         ("fraud", "layering", 1, 1), ("fraud", "unauthorized_payment", 1, 0),
         ("legit", "dispute_refund", 1, 1), ("legit", "legit", 2, 1)]
@@ -107,13 +114,54 @@ def test_disputes_are_judged_by_the_label_and_followed_to_what_they_set_in_motio
     assert [(x["id"], x["category"], x["decision"], x["claim"], x["right"]) for x in d["rows"]] == [
         ("D-1", "unauthorized_payment", "refund_payment", True, True),
         ("D-2", "account_falsely_frozen", "keep_frozen", False, True)]
-    assert d["rows"][0]["notes"] == ["refund p5 $250.00: HELD"] and d["decided_by"] == ["dispute_stub"]
+    assert [(x["verdict"], x["ordered"], x["followed"]) for x in d["rows"]] == [
+        ("upheld", ["refund $250.00"], ["refund p5 $250.00: HELD"]), ("denied", [], [])]
+    assert d["decided_by"] == ["dispute_stub"]
     assert d["remedies"] == {"refunds_ordered": {"n": 1, "amount": 250.0}, "refunds_sent": {"n": 1, "amount": 250.0},
                              "refunds_approved": {"n": 0, "amount": 0}, "refunds_blocked": {"n": 1, "amount": 250.0},
-                             "unfreezes_ordered": 0}
+                             "refunds_blocked_by": [{"outcome": "still on hold", "rule": "AML-001", "n": 1,
+                                                     "amount": 250.0, "reason": "RISK_HOLD"}],
+                             "unfreezes_ordered": 0, "orders": {"refund": 1}}
     assert d["model"] == {"calls": 0, "disputes": 0, "retried": 0, "invalid": 0}
     assert [(c["category"], c["filed"], c["upheld"], c["denied"], c["right"]) for c in d["by_category"]] == [
         ("unauthorized_payment", 1, 1, 0, 1), ("account_falsely_frozen", 1, 0, 1, 1)]
+
+
+def test_disputes_read_the_remedies_from_the_actions_the_current_simulator_logs(tmp_path):
+    """The simulator now says approve_dispute or reject_dispute, and lists the remedies in data.actions and what
+    carrying them out did in data.applied. Reading only the first schema's fields counted no refund ordered."""
+    rows = payment(1, "p1", 1500, "APPROVED", 1, scheme="service_payment")
+    rows += [
+        row(5, "ground_truth.label", "LABEL", "p1", 2, "simulator", dispute_id="D-1",
+            data={"kind": "dispute", "claim_valid": True, "category": "service_not_delivered"}),
+        row(6, "dispute.final_decision", "approve_dispute", "p1", 3, "dispute_agent", dispute_id="D-1",
+            data={"dispute_type": "SERVICE_NOT_DELIVERED", "actions": [{"type": "REFUND_PAYMENT", "amount_cents": 1500}],
+                  "applied": ["refund p2 $15.00 jonah -> elsie: HELD"]}),
+        row(7, "ground_truth.label", "LABEL", None, 4, "simulator", dispute_id="D-2",
+            data={"kind": "dispute", "claim_valid": True, "category": "account_falsely_frozen"}),
+        row(8, "dispute.final_decision", "approve_dispute", None, 5, "dispute_agent", dispute_id="D-2",
+            data={"dispute_type": "FALSELY_FROZEN_ACCOUNT", "actions": [{"type": "UNFREEZE_ACCOUNT"}],
+                  "applied": ["account unfrozen"]}),
+        row(9, "ground_truth.label", "LABEL", None, 6, "simulator", dispute_id="D-3",
+            data={"kind": "dispute", "claim_valid": False, "category": "account_falsely_frozen"}),
+        row(10, "dispute.final_decision", "reject_dispute", None, 7, "dispute_agent", dispute_id="D-3",
+            data={"dispute_type": "FALSELY_FROZEN_ACCOUNT", "actions": [], "applied": []}),
+    ]
+    rows += payment(11, "p2", 1500, "REJECTED", 8, scheme="dispute_refund", by="bank")
+    path = configure(str(tmp_path / "run.jsonl"), strict=True)
+    for f in convert(rows, True, new_state())[0]:
+        emit(**f)
+    d = agents.disputes(read_events(path))
+    assert [(x["id"], x["verdict"], x["ordered"], x["followed"], x["right"]) for x in d["rows"]] == [
+        ("D-1", "upheld", ["refund $15.00"], ["refund p2 $15.00 jonah -> elsie: HELD"], True),
+        ("D-2", "upheld", ["unfreeze the account"], ["account unfrozen"], True),
+        ("D-3", "denied", [], [], True)]
+    rem = d["remedies"]
+    assert rem["refunds_ordered"] == {"n": 1, "amount": 15.0} and rem["unfreezes_ordered"] == 1
+    assert rem["orders"] == {"refund": 1, "unfreeze the account": 1}
+    assert rem["refunds_blocked"] == {"n": 1, "amount": 15.0}
+    assert [(x["outcome"], x["rule"], x["n"]) for x in rem["refunds_blocked_by"]] == [("rejected", "AML-001", 1)]
+    assert d["decided_by"] == ["dispute_agent"]
 
 
 def test_together_lists_the_hand_offs_and_the_payments_that_cross_all_three_agents(tmp_path):
