@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--laundering", choices=["obvious", "subtle"], default="obvious",
                     help="obvious: laundering steps minutes apart with round amounts; subtle: hours apart")
     ap.add_argument("--dirty-share", type=float, default=0.22, help="target share of dirty payments")
+    ap.add_argument("--first-laundering-after", type=float, default=1.0, help="hours until the first laundering case")
     ap.add_argument("--disputes", choices=["agent", "agent-offline"], default="agent",
                     help="dispute team's agent: live (Qwen + Cognee) or its offline mode")
     ap.add_argument("--temperature", type=float, default=0.8)
@@ -92,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
                     fault_scale=args.fault_scale, compromises_per_day=args.compromises_per_day,
                     verbose=not args.quiet, db=args.db, mongo_database=args.mongo_database,
                     laundering_style=args.laundering, dirty_share=args.dirty_share,
+                    first_laundering_h=args.first_laundering_after,
                     disputes=args.disputes)
     try:
         sim = Simulation(cfg, policy)

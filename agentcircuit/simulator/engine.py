@@ -70,6 +70,7 @@ class SimConfig:
     max_checkins_per_day: int = 5  # per agent; keeps 1,000 actions spread over the whole weekend
     laundering_style: str = "obvious"  # obvious | subtle
     dirty_share: float = 0.22  # target share of dirty payments
+    first_laundering_h: float = 1.0  # when the first laundering case starts (hours after the start)
     dispute_timeout_s: float = 300.0
     disputes: str = "agent"  # dispute team's agent: agent (live Qwen + Cognee) | agent-offline (their offline mode)
     purchases_per_day: int = 3  # everyday retail purchases per honest resident (0 = off)
@@ -143,7 +144,8 @@ class Simulation:
         self.dispute_backend: DisputeBackend = dispute_backend
         self.disputes: dict[str, dict[str, Any]] = {}  # dispute_id -> record (request, response, status, truth, ...)
         self._dispute_tasks: dict[str, asyncio.Task] = {}
-        self.crime = CrimeEngine(self, self.rng, CrimeConfig(style=cfg.laundering_style, dirty_share=cfg.dirty_share))
+        self.crime = CrimeEngine(self, self.rng, CrimeConfig(style=cfg.laundering_style, dirty_share=cfg.dirty_share,
+                                                               first_operation_h=cfg.first_laundering_h))
         self.scripted_policy = ScriptedCriminalPolicy(self.rng)
         n = cfg.purchases_per_day
         self.routine = RoutineSpending(self, self.rng, (max(0, n - 1), n + 1) if n > 0 else (0, 0))

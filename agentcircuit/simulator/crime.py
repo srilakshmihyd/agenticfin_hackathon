@@ -42,7 +42,7 @@ FEEDERS = ("vince", "rook")
 class CrimeConfig:
     style: str = "obvious"  # obvious: minutes apart, round amounts | subtle: hours apart, irregular
     dirty_share: float = 0.22  # start a new operation when dirty payments fall below this share
-    first_operation_h: float = 3.5  # hours after the start of the run
+    first_operation_h: float = 1.0  # hours after the start of the run
     check_every_h: float = 2.0
     thefts_per_night: tuple[int, int] = (1, 2)
 
