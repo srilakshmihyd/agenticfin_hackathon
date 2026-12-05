@@ -1,6 +1,6 @@
 """Code mode: run model-written Python in Pyodide inside a permissionless Deno.
 
-Opt-in only: SANDBOX_ENABLED=true and SANDBOX_PROVIDER=deno.
+Opt-in only: RISK_SANDBOX_ENABLED=true and RISK_SANDBOX_PROVIDER=deno.
 
 - The Python runs in Pyodide (WebAssembly) inside Deno with no network,
   write, env, subprocess, FFI or sys permission. It can read only the Pyodide
@@ -55,10 +55,10 @@ class SandboxResult:
 
 
 def _enabled() -> None:
-    if os.environ.get("SANDBOX_ENABLED", "").lower() != "true":
-        raise SandboxDisabled("code mode is off (set SANDBOX_ENABLED=true)")
-    if os.environ.get("SANDBOX_PROVIDER", "") != "deno":
-        raise SandboxDisabled("SANDBOX_PROVIDER must be 'deno'")
+    if os.environ.get("RISK_SANDBOX_ENABLED", "").lower() != "true":
+        raise SandboxDisabled("code mode is off (set RISK_SANDBOX_ENABLED=true)")
+    if os.environ.get("RISK_SANDBOX_PROVIDER", "") != "deno":
+        raise SandboxDisabled("RISK_SANDBOX_PROVIDER must be 'deno'")
 
 
 def find_pyodide() -> Optional[Path]:

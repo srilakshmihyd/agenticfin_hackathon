@@ -8,4 +8,5 @@ __pycache__/
 *.db.json
 *.run.json
 runs/
+.cognee/
 .terraform/

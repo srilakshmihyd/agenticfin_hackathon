@@ -156,9 +156,9 @@ what was applied, and the ground truth.
 
 ## MongoDB (`--db mongodb`)
 
-The risk service then uses its own MongoDB backend (`MONGODB_URI`; Atlas or a replica set). The
+The risk service then uses its own MongoDB backend (`RISK_MONGODB_URI`; Atlas or a replica set). The
 simulator writes to its own database, **`agentcircuit_sim`** by default, on the same cluster. It
-never writes to the risk team's `MONGODB_DATABASE` unless you name that database with
+never writes to the risk team's `RISK_MONGODB_DATABASE` unless you name that database with
 `--mongo-database` (or `SIM_MONGODB_DATABASE`). That database contains:
 
 - the risk service's collections (`accounts`, `payment_requests`, `transactions`, `decisions`,

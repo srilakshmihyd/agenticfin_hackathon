@@ -58,9 +58,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--temperature", type=float, default=0.8)
     ap.add_argument("--reasoning-effort", default="low", help="OpenRouter reasoning effort (low|medium|high); 'none' to omit")
     ap.add_argument("--db", choices=["memory", "mongodb"], default="memory",
-                    help="mongodb: risk records in MONGODB_DATABASE plus sim_* collections")
+                    help="mongodb: risk records in RISK_MONGODB_DATABASE plus sim_* collections")
     ap.add_argument("--mongo-database", default=os.environ.get("SIM_MONGODB_DATABASE", "agentcircuit_sim"),
-                    help="database for simulator runs (default agentcircuit_sim; never MONGODB_DATABASE unless named)")
+                    help="database for simulator runs (default agentcircuit_sim; never RISK_MONGODB_DATABASE unless named)")
     ap.add_argument("--run-id", default=None)
     ap.add_argument("--out", default="runs")
     ap.add_argument("--quiet", action="store_true")

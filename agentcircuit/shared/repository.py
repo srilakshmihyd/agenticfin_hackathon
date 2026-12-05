@@ -214,6 +214,17 @@ def _snapshot(state: dict[str, dict[str, dict[str, Any]]]) -> dict[str, dict[str
     return copy.deepcopy(state)
 
 
+# Event types the investigator may never read: simulator ground truth and summaries.
+EVENT_SEARCH_EXCLUDED = frozenset({"ground_truth.label", "run.summary"})
+EVENT_SEARCH_FIELDS = ("event_type", "component", "decision", "reason_code", "rule_id", "transaction_id",
+                       "investigation_id", "sender_id", "receiver_id", "amount_cents", "recorded_at_ns")
+
+
+def _safe_event(doc: dict[str, Any]) -> dict[str, Any]:
+    """Only whitelisted scalar fields. ``data`` (memos, simulator labels) is never returned."""
+    return {k: doc.get(k) for k in EVENT_SEARCH_FIELDS}
+
+
 class InMemoryRepository:
     """Development and test backend. State lives in this process only.
 
@@ -237,6 +248,17 @@ class InMemoryRepository:
         with self._lock(run_id):
             snapshot = _snapshot(self._runs.get(run_id, {}))
         yield UnitOfWork(run_id, snapshot, writable=False)
+
+    def find_events(self, run_id: str, *, event_type: Optional[str] = None, account_id: Optional[str] = None,
+                    transaction_id: Optional[str] = None, limit: int = 50) -> list[dict[str, Any]]:
+        """Audit events for one run (test seed: ``self.event_log[run_id]``). Newest first."""
+        rows = [e for e in getattr(self, "event_log", {}).get(run_id, [])
+                if e.get("event_type") not in EVENT_SEARCH_EXCLUDED
+                and (event_type is None or e.get("event_type") == event_type)
+                and (account_id is None or account_id in (e.get("sender_id"), e.get("receiver_id")))
+                and (transaction_id is None or e.get("transaction_id") == transaction_id)]
+        rows.sort(key=lambda e: e.get("recorded_at_ns", 0), reverse=True)
+        return [_safe_event(e) for e in rows[:limit]]
 
     def atomic(self, run_id: str, operation: Callable[[UnitOfWork], T]) -> T:
         with self._lock(run_id):
@@ -316,6 +338,24 @@ class MongoRepository:
         return state
 
     # -- public API -----------------------------------------------------------
+
+    def find_events(self, run_id: str, *, event_type: Optional[str] = None, account_id: Optional[str] = None,
+                    transaction_id: Optional[str] = None, limit: int = 50) -> list[dict[str, Any]]:
+        """Audit events from sim_event_log for one run, newest first, whitelisted fields only.
+        Uses the (run_id, event_type) and (run_id, transaction_id) indexes."""
+        flt: dict[str, Any] = {"run_id": run_id, "event_type": {"$nin": sorted(EVENT_SEARCH_EXCLUDED)}}
+        if event_type is not None:
+            flt["event_type"] = event_type if event_type not in EVENT_SEARCH_EXCLUDED else {"$in": []}
+        if transaction_id is not None:
+            flt["transaction_id"] = transaction_id
+        if account_id is not None:
+            flt["$or"] = [{"sender_id": account_id}, {"receiver_id": account_id}]
+        try:
+            cur = self._db["sim_event_log"].find(flt, {k: 1 for k in EVENT_SEARCH_FIELDS} | {"_id": 0}) \
+                .sort("recorded_at_ns", -1).limit(limit)
+            return [_safe_event(d) for d in cur]
+        except self._PyMongoError as exc:
+            raise self._map_read(exc) from exc
 
     @contextmanager
     def read(self, run_id: str) -> Iterator[UnitOfWork]:

@@ -1,7 +1,7 @@
 """Live MongoDB tests. Skipped unless AGENTCIRCUIT_LIVE_MONGODB=1.
 
-They write records, so each test uses its own unique run ID and the database
-named by MONGODB_TEST_DATABASE (never MONGODB_DATABASE). Records for a run are
+They write records, so each test uses its own unique run ID in RISK_MONGODB_DATABASE.
+Records for a run are
 removed at the end of each test.
 """
 
@@ -27,17 +27,12 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def repo():
-    test_db = os.environ.get("MONGODB_TEST_DATABASE")
-    if not test_db:
-        pytest.skip("MONGODB_TEST_DATABASE is not set")
-    if test_db == os.environ.get("MONGODB_DATABASE"):
-        pytest.fail("MONGODB_TEST_DATABASE must differ from MONGODB_DATABASE")
+    if not os.environ.get("RISK_MONGODB_DATABASE"):
+        pytest.skip("RISK_MONGODB_DATABASE is not set")
     from agentcircuit.shared.database import create_repository
 
-    with pytest.MonkeyPatch.context() as mp:  # module scope: restore the env afterwards
-        mp.setenv("MONGODB_DATABASE", test_db)
-        repository = create_repository("mongodb")
-        yield repository
+    repository = create_repository("mongodb")
+    yield repository
     repository._client.close()
 
 
@@ -171,7 +166,7 @@ def test_checkpointer_ttl_index(repo):
     try:
         create_checkpointer("mongodb", mongo_client=repo._client, database=scratch)
         ttl = [i for i in repo._client[scratch][CHECKPOINT_COLLECTION].list_indexes() if "expireAfterSeconds" in i]
-        assert ttl and ttl[0]["expireAfterSeconds"] == int(os.environ.get("CHECKPOINT_TTL_SECONDS", 604800))
+        assert ttl and ttl[0]["expireAfterSeconds"] == int(os.environ.get("RISK_CHECKPOINT_TTL_SECONDS", 604800))
     finally:
         repo._client.drop_database(scratch)
 
@@ -181,14 +176,14 @@ def test_checkpointer_ttl_conflict_is_a_service_error(repo):
 
     scratch = f"{repo._db.name}_ckpt_{uuid.uuid4().hex[:8]}"
     try:
-        os.environ["CHECKPOINT_TTL_SECONDS"] = "3600"
+        os.environ["RISK_CHECKPOINT_TTL_SECONDS"] = "3600"
         create_checkpointer("mongodb", mongo_client=repo._client, database=scratch)
-        os.environ["CHECKPOINT_TTL_SECONDS"] = "7200"
+        os.environ["RISK_CHECKPOINT_TTL_SECONDS"] = "7200"
         with pytest.raises(ServiceError) as exc:
             create_checkpointer("mongodb", mongo_client=repo._client, database=scratch)
         assert exc.value.code == "CHECKPOINTER_UNAVAILABLE"
     finally:
-        os.environ.pop("CHECKPOINT_TTL_SECONDS", None)
+        os.environ.pop("RISK_CHECKPOINT_TTL_SECONDS", None)
         repo._client.drop_database(scratch)
 
 

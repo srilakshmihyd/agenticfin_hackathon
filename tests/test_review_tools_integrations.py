@@ -133,7 +133,7 @@ def test_unregistered_function_is_unavailable(tmp_path):
 def test_no_database_fallback(monkeypatch):
     from agentcircuit.shared.errors import ServiceError
 
-    monkeypatch.delenv("MONGODB_URI", raising=False)
+    monkeypatch.delenv("RISK_MONGODB_URI", raising=False)
     with pytest.raises(ServiceError) as exc:
         create_repository("mongodb")
     assert exc.value.code == "MONGODB_NOT_CONFIGURED"
@@ -178,14 +178,14 @@ def test_sandbox_is_opt_in_and_fails_closed(monkeypatch, repo, clock, tmp_path):
     from agentcircuit.integrations import sandbox
 
     reg = ToolRegistry.load()
-    monkeypatch.delenv("SANDBOX_ENABLED", raising=False)
+    monkeypatch.delenv("RISK_SANDBOX_ENABLED", raising=False)
     with pytest.raises(sandbox.SandboxDisabled):
         sandbox.run_code("1", registry=reg, ctx=_ctx(repo, clock))
-    monkeypatch.setenv("SANDBOX_ENABLED", "true")
-    monkeypatch.setenv("SANDBOX_PROVIDER", "python")
+    monkeypatch.setenv("RISK_SANDBOX_ENABLED", "true")
+    monkeypatch.setenv("RISK_SANDBOX_PROVIDER", "python")
     with pytest.raises(sandbox.SandboxDisabled):
         sandbox.run_code("1", registry=reg, ctx=_ctx(repo, clock))
-    monkeypatch.setenv("SANDBOX_PROVIDER", "deno")
+    monkeypatch.setenv("RISK_SANDBOX_PROVIDER", "deno")
     monkeypatch.setenv("DENO_DIR", str(tmp_path))
     monkeypatch.setenv("PYODIDE_DIR", str(tmp_path / "missing"))
     with pytest.raises(sandbox.SandboxUnavailable):
@@ -197,8 +197,8 @@ def test_sandbox_live_bridge(monkeypatch, repo, clock):
 
     if sandbox.find_pyodide() is None:
         pytest.skip("pyodide assets not available")
-    monkeypatch.setenv("SANDBOX_ENABLED", "true")
-    monkeypatch.setenv("SANDBOX_PROVIDER", "deno")
+    monkeypatch.setenv("RISK_SANDBOX_ENABLED", "true")
+    monkeypatch.setenv("RISK_SANDBOX_PROVIDER", "deno")
     code = """
 p = await call_tool('get_policy', policy_id='REC-001')
 blocked = []
@@ -222,7 +222,7 @@ def test_nimble_scope_and_unavailable_integrations(monkeypatch):
 
     with pytest.raises(ToolError):
         nimble.lookup_public_name("http://evil.example/?x=1")
-    monkeypatch.delenv("NIMBLE_API_URL", raising=False)
+    monkeypatch.delenv("RISK_NIMBLE_API_URL", raising=False)
     with pytest.raises(ToolError):
         nimble.lookup_public_name("Acme Corp")
     with pytest.raises(nimble.IntegrationUnavailable):
