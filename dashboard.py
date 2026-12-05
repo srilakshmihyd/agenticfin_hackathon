@@ -39,6 +39,12 @@ import os
 import time
 from datetime import datetime
 
+# Not used by name. Streamlit imports pandas lazily, on the first table a session
+# draws, and that takes seconds on a small host. Plotly meanwhile looks pandas up
+# in sys.modules on every figure, so a second session drawing a chart during that
+# import got the half-built module and died on pd.Series. Importing it here makes
+# every script run wait on the import lock until pandas is whole.
+import pandas  # noqa: F401
 import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
