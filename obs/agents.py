@@ -63,10 +63,38 @@ PATH = {"approve": "APPROVED", "reject": "REJECTED", "hold": "HELD"}
 REFUND = "dispute_refund"
 REVIEWER_CODES = {"REVIEWER_ACTION", "RESTRICTION_ATTESTED"}
 REVIEWER = "Reviewer role"
+# The remedies a dispute decision can order, as the simulator names them, in words for the page.
+ORDERS = {"REFUND_PAYMENT": "refund", "UNFREEZE_ACCOUNT": "unfreeze the account",
+          "CANCEL_HELD_PAYMENT": "cancel the held payment", "ALLOW_RESUBMISSION": "let the sender pay again"}
+# The simulator's first dispute schema named the remedy in the decision word itself.
+OLD_ORDERS = {"refund_payment": "REFUND_PAYMENT", "unfreeze_account": "UNFREEZE_ACCOUNT"}
 
 
 def _data(e: Event) -> dict:
     return e.attrs.get("data") or {}
+
+
+def orders(e: Event) -> list[dict]:
+    """What a dispute decision ordered, as the simulator's actions: [{"type": ..., "amount_cents": ...}].
+    The current schema lists them in data.actions under approve_dispute; the first one said refund_payment or
+    unfreeze_account, with the refund in data.refund_cents."""
+    data = _data(e)
+    if "actions" in data:
+        return [a for a in data["actions"] or [] if isinstance(a, dict)]
+    kind = OLD_ORDERS.get(e.decision)
+    return [{"type": kind, "amount_cents": data.get("refund_cents")}] if kind else []
+
+
+def followed(e: Event) -> list[str]:
+    """What a dispute decision set in motion, verbatim from the simulator: data.applied, or data.notes before it."""
+    data = _data(e)
+    return [str(x) for x in (data["applied"] if "applied" in data else data.get("notes")) or []]
+
+
+def _order_words(e: Event) -> list[str]:
+    return [f"{ORDERS.get(a.get('type'), a.get('type'))}"
+            + (f" ${a['amount_cents'] / 100:,.2f}" if a.get("type") == "REFUND_PAYMENT" and a.get("amount_cents") else "")
+            for a in orders(e)]
 
 
 def _klass(e: Event) -> tuple[str | None, str | None]:
@@ -121,9 +149,12 @@ def risk(events: list[Event]) -> dict:
                 for (klass, what), rows in sorted(groups.items(), key=lambda kv: (order.get(kv[0][0], 3), str(kv[0][1])))]
 
     def total(pick) -> dict:
+        """Blocked is held or rejected: no money moved either way. The split says how many are final."""
         rows = [p for p in pays if pick(p)]
         return {**_money(rows), "approved": _money([p for p in rows if p["approved"]]),
-                "blocked": _money([p for p in rows if p["blocked"]])}
+                "blocked": _money([p for p in rows if p["blocked"]]),
+                "rejected": _money([p for p in rows if p["blocked"] and p["last"].decision == "reject"]),
+                "held": _money([p for p in rows if p["blocked"] and p["last"].decision == "hold"])}
 
     outcomes: dict[tuple, list[dict]] = defaultdict(list)
     for p in pays:
@@ -147,6 +178,9 @@ def risk(events: list[Event]) -> dict:
         "by_truth": by_truth,
         "totals": {"fraud": total(lambda p: p["class"] == "fraud"),
                    "customers": total(lambda p: p["class"] == "legit" and p["what"] != REFUND),
+                   # Money the dispute desk ordered back. Risk management decides these like any payment, so a
+                   # blocked refund is the two agents undoing each other.
+                   "refunds": total(lambda p: p["what"] == REFUND),
                    "all": total(lambda p: True)},
         "outcomes": sorted(({"path": path, "rule": rule, **_money(rows),
                              "reason": Counter(p["last"].reason for p in rows).most_common(1)[0][0]}
@@ -193,8 +227,11 @@ def disputes(events: list[Event]) -> dict:
         word = r.decision if r else None
         upheld = True if word in metrics.UPHELD else False if word in metrics.DENIED else None
         rows.append({"id": d, "key": key(r or f), "claim": claim, "decision": word,
+                     "verdict": {True: "upheld", False: "denied"}.get(upheld) or
+                                ("sent to a human" if word == "human_review" else None),
                      "category": _data(f).get("category") if f else _data(r).get("category") if r else None,
-                     "reason": r.reason if r else None, "notes": _data(r).get("notes") if r else None,
+                     "reason": r.reason if r else None, "ordered": _order_words(r) if r else [],
+                     "followed": followed(r) if r else [],
                      "right": None if claim is None or upheld is None else claim == upheld})
     cats: dict[str, Counter] = defaultdict(Counter)
     for row in rows:
@@ -208,7 +245,12 @@ def disputes(events: list[Event]) -> dict:
         c["right"] += row["right"] is True
         c["wrong"] += row["right"] is False
     refunds = [p for p in payments(events) if p["what"] == REFUND]
-    ordered = [_data(e).get("refund_cents") or 0 for e in ruling.values()]
+    told = [a for e in ruling.values() for a in orders(e)]
+    ordered = [a.get("amount_cents") or 0 for a in told if a.get("type") == "REFUND_PAYMENT"]
+    why: dict[tuple, list[dict]] = defaultdict(list)  # the refunds risk management stopped, by how and on what rule
+    for p in refunds:
+        if p["blocked"]:
+            why[(p["last"].decision, p["last"].rule)].append(p)
     return {
         "rows": rows,
         "by_category": [{"category": name, **c} for name, c in sorted(cats.items(), key=lambda kv: -kv[1]["filed"])],
@@ -221,7 +263,13 @@ def disputes(events: list[Event]) -> dict:
             "refunds_sent": _money(refunds),
             "refunds_approved": _money([p for p in refunds if p["approved"]]),
             "refunds_blocked": _money([p for p in refunds if p["blocked"]]),
-            "unfreezes_ordered": sum(e.decision == "unfreeze_account" for e in ruling.values()),
+            "refunds_blocked_by": sorted(({"outcome": {"reject": "rejected", "hold": "still on hold"}.get(dec, dec),
+                                           "rule": rule, **_money(rows),
+                                           "reason": Counter(p["last"].reason for p in rows).most_common(1)[0][0]}
+                                          for (dec, rule), rows in why.items()), key=lambda x: -x["amount"]),
+            "unfreezes_ordered": sum(a.get("type") == "UNFREEZE_ACCOUNT" for a in told),
+            # Every remedy ordered, in words: refunds and unfreezes, and the current schema's held-payment orders.
+            "orders": dict(Counter(ORDERS.get(a.get("type"), a.get("type")) for a in told).most_common()),
         },
     }
 

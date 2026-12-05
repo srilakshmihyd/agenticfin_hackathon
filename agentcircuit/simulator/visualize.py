@@ -245,7 +245,9 @@ const steps = DATA.steps, N = steps.length;
 const agents = DATA.agents, byId = Object.fromEntries(agents.map(a => [a.id, a]));
 byId._cash = {id: "_cash", name: "Mainland cash", trade: "cash brought into town from outside", role: "external", goals: ""};
 const $ = id => document.getElementById(id);
-const money = c => (c < 0 ? "-$" : "$") + (Math.abs(c) / 100).toLocaleString(undefined, {minimumFractionDigits: 0, maximumFractionDigits: 2});
+const money = c => { const f = Math.abs(c) % 100 ? 2 : 0;
+  return (c < 0 ? "-$" : "$") + (Math.abs(c) / 100).toLocaleString(undefined, {minimumFractionDigits: f, maximumFractionDigits: f}); };
+const words = s => String(s ?? "").replace(/_/g, " ");
 const clock = iso => { const d = new Date(iso); return d.toUTCString().slice(0, 3) + " " + d.toISOString().slice(11, 16); };
 const short = (s, n) => !s ? "" : (s.length > n ? s.slice(0, n - 1) + "…" : s);
 let cur = 0, timer = null, truth = false, filterAgent = null;
@@ -383,6 +385,8 @@ function statusHtml(dec) {
   return `<span class="status ${cls}">${icon} ${dec}</span>`;
 }
 function who(id) { return id === "_board" ? "the town board" : id === "_bank" ? "Harbor Mutual" : id === "cash" ? "Mainland cash" : (byId[id] ? `${byId[id].name}` : id || "—"); }
+// The feed's short form: a resident's first name, a place's whole name ("town board", not "the").
+function shortWho(id) { return id === "_board" ? "town board" : byId[id] && !id.startsWith("_") ? byId[id].name.split(" ")[0] : who(id); }
 function evHtml(e) {
   if (e.k === "payment") {
     const g = truth ? ` <span class="gt">[${e.scheme || e.label}${e.fault ? "" : ""}]</span>` : "";
@@ -396,7 +400,7 @@ function evHtml(e) {
 }
 function renderDetail() {
   const s = steps[cur - 1];
-  if (!s) { $("detail").innerHTML = `<div class="sub">Press <b>Play</b> or use → to step through ${N} actions. Click a resident to follow them; click legend items to hide action types.</div>`; return; }
+  if (!s) { $("detail").innerHTML = `<div class="sub">Press <b>Play</b> or use → to step through ${N} steps. Click a resident to follow them; click legend items to hide action types.</div>`; return; }
   const rows = [];
   if (s.target) rows.push(["To", esc(who(s.target))]);
   if (s.ref) rows.push(["Ref", esc(s.ref)]);
@@ -414,7 +418,7 @@ function renderDetail() {
   $("detail").innerHTML = `
     <div class="head"><span class="who">${esc(a.name)}</span><span class="chip"><i style="background:${color(s.type)}"></i>${TYPE_LABEL[s.type]}</span>
       <span class="sub">#${s.i} · ${clock(s.t)}</span>${s.ok ? "" : `<span class="fail">FAILED</span>`}
-      ${s.crime && truth ? `<span class="gt">laundering: ${esc(s.pattern)} (${esc(s.ref)})</span>` : ""}</div>
+      ${s.crime && truth ? `<span class="gt">laundering: ${esc(words(s.pattern))} (${esc(s.ref)})</span>` : ""}</div>
     <div class="sub">${esc(a.trade)}${truth && a.role !== "honest" ? ` · <span class="gt">${a.role}</span>` : ""}</div>
     ${memo ? `<div class="memo">“${esc(memo)}”</div>` : ""}
     <div class="kv">${rows.map(([k, v]) => `<span>${k}</span><b>${v}</b>`).join("")}</div>
@@ -429,11 +433,11 @@ const rowEls = steps.map(s => {
   r.className = "row";
   const line2 = s.memo || s.desc || s.service || s.result;
   r.innerHTML = `<span class="n">#${s.i}</span><span class="t">${clock(s.t).slice(4)}</span>
-    <div class="txt"><div class="line1"><b>${esc(byId[s.agent].name.split(" ")[0])}</b>
+    <div class="txt"><div class="line1"><b>${esc(shortWho(s.agent))}</b>
     <span class="chip"><i style="background:${color(s.type)}"></i>${TYPE_LABEL[s.type]}</span>
-    ${s.target ? `<span class="sub">→ ${esc(who(s.target).split(" ")[0])}</span>` : ""}
+    ${s.target ? `<span class="sub">→ ${esc(shortWho(s.target))}</span>` : ""}
     ${s.amount ? `<span>${money(s.amount)}</span>` : ""}${s.ok ? "" : `<span class="fail">FAILED</span>`}
-    ${s.crime ? `<span class="gt crimetag">${esc(s.pattern)}</span>` : ""}</div>
+    ${s.crime ? `<span class="gt crimetag">${esc(words(s.pattern))}</span>` : ""}</div>
     <div class="line2">${esc(line2)}</div></div>`;
   r.addEventListener("click", () => { stop(); cur = s.i; render(); });
   feed.appendChild(r);
@@ -476,24 +480,33 @@ function drawStrip() {
   strip.replaceChildren();
   const W = strip.clientWidth || 1000, H = 46, bw = W / Math.max(N, 1);
   strip.setAttribute("viewBox", `0 0 ${W} ${H}`);
-  let lastHour = null;
+  // Steps are evenly spaced, not hours: a busy hour is wide and a night hour a sliver. So every hour gets a
+  // gridline, every day its name, and an hour its label only where it does not run into one already placed.
+  let lastHour = null, lastDay = null;
+  const marks = [];
   steps.forEach((s, k) => {
     const x = k * bw;
-    const hour = s.t.slice(0, 13);
+    const hour = s.t.slice(0, 13), day = s.t.slice(0, 10);
     if (hour !== lastHour) {
       const ln = document.createElementNS(NS, "line");
-      Object.entries({x1: x, x2: x, y1: 0, y2: H, stroke: "var(--grid)"}).forEach(([a, v]) => ln.setAttribute(a, v));
+      Object.entries({x1: x, x2: x, y1: 0, y2: H, stroke: day !== lastDay ? "var(--node-stroke)" : "var(--grid)"})
+        .forEach(([a, v]) => ln.setAttribute(a, v));
       strip.appendChild(ln);
-      const tx = document.createElementNS(NS, "text");
-      Object.entries({x: x + 3, y: H - 3, class: "nsub"}).forEach(([a, v]) => tx.setAttribute(a, v));
-      tx.textContent = clock(s.t).slice(4, 6) + "h"; strip.appendChild(tx);
-      lastHour = hour;
+      marks.push({x, day: day !== lastDay, text: day !== lastDay ? clock(s.t).slice(0, 3) : clock(s.t).slice(4, 6) + "h"});
+      lastHour = hour; lastDay = day;
     }
     const r = document.createElementNS(NS, "rect");
     Object.entries({x: x + Math.min(1, bw * 0.15), y: 4, width: Math.max(1, bw - Math.min(2, bw * 0.3)), height: 24, rx: Math.min(2, bw / 3),
       fill: color(s.type), opacity: hiddenTypes.has(s.type) ? 0.12 : 1}).forEach(([a, v]) => r.setAttribute(a, v));
     r.dataset.k = k;
     strip.appendChild(r);
+  });
+  const placed = marks.filter(m => m.day);
+  for (const m of marks) if (!m.day && placed.every(p => Math.abs(p.x - m.x) >= 34)) placed.push(m);
+  placed.forEach(m => {
+    const tx = document.createElementNS(NS, "text");
+    Object.entries({x: m.x + 3, y: H - 3, class: m.day ? "nlabel" : "nsub"}).forEach(([a, v]) => tx.setAttribute(a, v));
+    tx.textContent = m.text; strip.appendChild(tx);
   });
   const cursor = document.createElementNS(NS, "rect");
   cursor.id = "cursor"; cursor.setAttribute("y", 0); cursor.setAttribute("height", 32); cursor.setAttribute("fill", "none");
@@ -545,7 +558,12 @@ document.addEventListener("keydown", e => {
 });
 
 const sm = DATA.summary || {};
-$("sub").textContent = `${DATA.run_id} · ${N} actions · ${sm.stop_reason || ""}` + (sm.llm && sm.llm.calls ? ` · ${sm.llm.calls} model calls, $${(+sm.llm.cost_usd || 0).toFixed(4)}` : "");
+// A step is an agent's action or one of the criminals' scripted payments; the run summary counts only the first.
+const scripted = steps.filter(s => s.crime).length;
+const model = !sm.llm || !sm.llm.calls ? "" : sm.llm.prompt_tokens ? ` · ${sm.llm.calls} model calls, $${(+sm.llm.cost_usd || 0).toFixed(4)}`
+  : " · rule-based mock policy, no model calls";
+$("sub").textContent = `${DATA.run_id} · ${N - scripted} actions` + (scripted ? ` and ${scripted} scripted crime payments` : "")
+  + ` · ${sm.stop_reason || ""}` + model;
 const h = new URLSearchParams(location.hash.slice(1));
 if (h.get("step")) cur = Math.min(N, Math.max(0, +h.get("step") || 0));
 if (h.get("truth") === "1") { truth = true; $("truth").checked = true; }

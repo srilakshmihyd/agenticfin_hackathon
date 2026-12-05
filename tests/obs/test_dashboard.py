@@ -79,9 +79,10 @@ def test_every_page_renders_a_run_that_has_no_simulator_directory(page, clean_ru
         assert "no simulator log" in at.info[0].value
 
 
-def test_the_first_page_is_the_town_and_an_unknown_page_name_falls_back_to_it(clean_run, tmp_path, monkeypatch):
+def test_the_page_that_opens_is_the_safety_layer_and_an_unknown_page_name_falls_back_to_it(clean_run, tmp_path, monkeypatch):
     shutil.copy(clean_run[0], tmp_path / "run.jsonl")
     monkeypatch.setenv("OBS_RUNS_DIR", str(tmp_path))
     plain = AppTest.from_file("../../dashboard.py", default_timeout=30).run()
-    assert "**Town simulator.**" in plain.markdown[0].value
-    assert "**Town simulator.**" in open_dashboard(tmp_path, monkeypatch, "nope").markdown[0].value
+    assert "**The safety layer between agents that pay each other.**" in plain.markdown[0].value
+    assert "**The safety layer" in open_dashboard(tmp_path, monkeypatch, "nope").markdown[0].value
+    assert "**Town simulator" in open_dashboard(tmp_path, monkeypatch, "town").markdown[0].value
