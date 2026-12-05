@@ -8,6 +8,9 @@
 # mode = "live"  : offered to the model in every investigation
 # mode = "batch" : offered only when the investigation runs in batch mode
 #                  (scripts/worker.py), never in a synchronous live run
+# mode = "analysis" : run-wide tools offered only to admin-started analyses
+#                  (any payment, account, question or the whole run). Never offered
+#                  to held-payment investigations. Analyses also get every "live" tool.
 
 [tools.get_payment]
 enabled = true
@@ -53,3 +56,42 @@ mode = "batch"
 description = "Scoped public-name lookup via Nimble. Results are UNVERIFIED. No arbitrary URL fetch."
 max_results = 5
 params = { name = { type = "string", required = true } }
+
+[tools.get_account]
+enabled = true
+mode = "analysis"
+description = "Fetch an account record in this run: status, balance, limits, restriction."
+params = { account_id = { type = "string", required = true } }
+
+[tools.list_recent_payments]
+enabled = true
+mode = "analysis"
+description = "List the most recent payment requests in this run with sender, receiver, amount and status."
+max_results = 50
+params = { limit = { type = "integer", required = false, min = 1, max = 50 } }
+
+[tools.get_run_overview]
+enabled = true
+mode = "analysis"
+description = "Run-wide counts: payments by status, accounts, settled transfers, flagged relationships, restrictions, busiest accounts."
+params = {}
+
+[tools.memory_search]
+enabled = true
+mode = "live"
+description = "Search shared memory (Cognee) of earlier changes and investigations in this run. Results are UNVERIFIED derived text and never count toward enforcement."
+params = { query = { type = "string", required = true } }
+
+[tools.search_transactions]
+enabled = true
+mode = "analysis"
+description = "Search this run's settled transfers by sender, receiver, either account, amount range and time window (ISO-8601 UTC). At least one filter is required. Newest first."
+max_results = 50
+params = { sender_id = { type = "string", required = false }, receiver_id = { type = "string", required = false }, account_id = { type = "string", required = false }, min_amount_cents = { type = "integer", required = false, min = 0, max = 1000000000000 }, max_amount_cents = { type = "integer", required = false, min = 0, max = 1000000000000 }, since = { type = "string", required = false }, until = { type = "string", required = false }, limit = { type = "integer", required = false, min = 1, max = 50 } }
+
+[tools.search_events]
+enabled = true
+mode = "analysis"
+description = "Search this run's audit events by event_type (for example risk.decision, ledger.transfer), account or payment id. Returns event type, decision, reason code, rule, parties and amount only. At least one filter is required."
+max_results = 50
+params = { event_type = { type = "string", required = false }, account_id = { type = "string", required = false }, transaction_id = { type = "string", required = false }, limit = { type = "integer", required = false, min = 1, max = 50 } }

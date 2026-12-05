@@ -111,6 +111,11 @@ class MockModelProvider:
             return self.script.pop(0)
         context = json.loads(messages[1]["content"]) if len(messages) > 1 else {}
         tool_results = [m for m in messages if m.get("role") == "tool"]
+        if not tool_results and context.get("target_kind") and not context.get("payment_id"):
+            calls = [ToolCall(id="c1", name="get_run_overview", arguments={})]
+            if context.get("account_id"):
+                calls.append(ToolCall(id="c2", name="get_account", arguments={"account_id": context["account_id"]}))
+            return ModelResponse(content=None, tool_calls=tuple(calls), input_tokens=50, output_tokens=20, model="mock")
         if not tool_results:
             pid = context.get("payment_id", "")
             calls = [
@@ -140,7 +145,10 @@ class MockModelProvider:
                             "statement": ev.get("summary", ""),
                         }
                     )
-        recommendation = "REJECT" if len({f["pattern"] for f in findings}) >= 2 else "MAINTAIN_HOLD"
+        if context.get("target_kind") and not context.get("payment_id"):
+            recommendation = "NO_ACTION"
+        else:
+            recommendation = "REJECT" if len({f["pattern"] for f in findings}) >= 2 else "MAINTAIN_HOLD"
         report = {
             "summary": f"{len(findings)} pattern finding(s) from internal detectors.",
             "findings": findings,

@@ -44,6 +44,19 @@ Rules:
 - Agent account identifiers must start with `acct-`.
 - `filed_at` must include a timezone.
 - `evidence` contains bank/simulator-held facts and is treated as verified input.
+- Optional structured facts, all observed by the bank (never simulator ground truth). When
+  present they fill the case snapshot the decision engine reads; when absent it stays
+  `INCOMPLETE`/`UNKNOWN`:
+  - `account.restriction_evidence_status`: `VALID` (restriction rests on verified risk patterns),
+    `INVALID` (the investigation could not verify them) or `UNKNOWN`.
+  - `ledger`: `{status: MATCH | CONFIRMED_ERROR | INCOMPLETE, authorization: AUTHORIZED |
+    UNAUTHORIZED | UNKNOWN | CONFLICTING, identity_verified, issues: [..], detail}`. `issues` lists
+    reconciliation findings (duplicate, wrong receiver, overpayment, failed credit notice);
+    `authorization` comes from device and session signals.
+  - `risk`: `{assessment_status: VALID | INVALID | INCOMPLETE, risk_score (0-1), verified_patterns,
+    detail}`, taken from the risk service's own investigation of the payment.
+  - `delivery`: `{status: DELIVERED | NOT_DELIVERED | INCOMPLETE | CONFLICTING, evidence_verified,
+    promised_by, delivered_at, detail}`, taken from the job record.
 
 ## Output: dispute agent → simulator
 

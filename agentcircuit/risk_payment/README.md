@@ -36,7 +36,7 @@ with an `investigation_id`.
 | 16 | Audit events (`emit`) | `shared/observability.py` |
 
 > **Note: Archil as an alternative to Deno (possibility, not implemented).**
-> Code mode currently supports only `SANDBOX_PROVIDER=deno`. Archil could be added
+> Code mode currently supports only `RISK_SANDBOX_PROVIDER=deno`. Archil could be added
 > as another provider in place of Deno. Nothing in this repo integrates with it, and
 > its API and isolation guarantees have not been checked. Any provider must keep the
 > same contract: opt-in only, tool calls only through the validated bridge, and fail
@@ -88,5 +88,5 @@ uv venv .venv && uv pip install --python .venv/bin/python -e '.[dev]' -e package
 | Code mode (Deno 2.6.7 + Pyodide 0.29.4) | Exercised locally: bridge calls, schema rejection and blocked network |
 | MongoDB backend | Live tests pass against a test database (`tests/test_live_mongodb.py`, `AGENTCIRCUIT_LIVE_MONGODB=1`). MongoDBSaver resume with a real model is not exercised |
 | Live investigation (LiteLLM + MongoDB) | `tests/test_live_investigation.py` passes with the `.env` model: a single-pattern hold stays HELD with a valid report, and a cycle + flagged-relationship hold is rejected under AML-002. Single runs only; model output can vary |
-| Nimble | Unverified live. The endpoint URL is configuration (`NIMBLE_API_URL`) |
+| Nimble | Unverified live. The endpoint URL is configuration (`RISK_NIMBLE_API_URL`) |
 | ML weights | Synthetic-trained (`python -m agentcircuit_ml.train`, seed 7). Not validated on real data |

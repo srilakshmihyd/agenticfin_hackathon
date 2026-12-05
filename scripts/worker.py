@@ -1,7 +1,7 @@
 """Hold-queue worker.
 
 Usage:
-    AGENTCIRCUIT_DB_BACKEND=mongodb MONGODB_URI=... AGENTCIRCUIT_MODEL=mock \
+    AGENTCIRCUIT_DB_BACKEND=mongodb RISK_MONGODB_URI=... AGENTCIRCUIT_MODEL=mock \
         python scripts/worker.py --run-id RUN --worker-id w1 [--once]
 
 The in-memory backend is per-process, so this CLI is only useful with
@@ -44,7 +44,7 @@ def main() -> int:
     if checkpointer_kind == "mongodb":
         from pymongo import MongoClient
 
-        mongo_client = MongoClient(os.environ["MONGODB_URI"])
+        mongo_client = MongoClient(os.environ["RISK_MONGODB_URI"])
     investigator = Investigator(
         repository=repository,
         model=create_model_provider(),

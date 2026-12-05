@@ -8,6 +8,7 @@ dependencies = [
   "langgraph>=0.2",
   "filelock>=3.12",
   "dspy>=3.4,<3.5",
+  "cognee>=1.6.12",
 ]
 
 [project.optional-dependencies]

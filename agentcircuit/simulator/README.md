@@ -121,22 +121,29 @@ Dispute labels (`data.kind = "dispute"`) carry `claim_valid` (whether the claim 
 - `account` is `{account_id, status, restriction_reason}`.
 - `evidence` lists facts the bank can observe (payment and job records, risk decision, history,
   possible duplicates, restriction). It never contains ground truth.
+- `account.restriction_evidence_status`, `ledger`, `risk` and `delivery` carry structured facts the
+  bank observes: whether the restriction's evidence was verified, reconciliation issues and device
+  signals, the risk service's own investigation outcome, and the job's delivery record. The dispute
+  agent's decision engine reads these; they never contain ground truth. See
+  `dispute_agent/SIMULATOR_CONTRACT.md`.
 - `dispute_type` is one of `UNAUTHORIZED_PAYMENT`, `FALSELY_FLAGGED_PAYMENT`, `FALSELY_FROZEN_ACCOUNT`,
   `PROCESSING_ERROR` or `SERVICE_NOT_DELIVERED`. The last one is still pending the dispute team's
   agreement.
 
-**Response** (dispute agent → simulator):
+**Response** (the dispute team's agent → simulator):
 `{dispute_id, decision: APPROVE | REJECT, actions: [...], reason, decided_at}`
 
 - Each action is one of `REFUND_PAYMENT` (with `amount_cents`), `UNFREEZE_ACCOUNT`,
   `CANCEL_HELD_PAYMENT` or `ALLOW_RESUBMISSION`.
 
 **Flow:**
-- **Asynchronous.** When a dispute is filed, the backend (`DisputeBackend.decide`) starts in the
-  background, and the decision is applied at a due time 2–6 simulated hours later. The run only waits
-  if the decision isn't ready by then.
-- **The stub is deliberately slow.** It takes `--dispute-latency` real seconds (default 20) to imitate
-  a model call. Its rules see only observable facts.
+- **Decided by the dispute team's agent** (`dispute_agent/`), through `DisputeAgentBackend`.
+  `--disputes agent` (default) uses live Qwen and Cognee; `--disputes agent-offline` uses their offline
+  mode. Their own MongoDB writes are always off, and the simulator applies the actions once, through
+  the risk service.
+- **Asynchronous.** The agent starts in a background thread when a dispute is filed (about 15–25 s
+  per dispute live, almost all of it Qwen). The decision is applied at a due time 2–6 simulated hours
+  later, and the run only waits if it isn't ready by then.
 - **If the backend fails,** the dispute is marked `FAILED`; no decision is invented.
 - **One dispute per payment** (or per job, or per account restriction). If the other party files about
   the same payment, they join the existing dispute instead of opening a new one.
@@ -149,16 +156,16 @@ what was applied, and the ground truth.
 
 - `events.jsonl`: the shared team log. It contains `transaction.sent`, `ground_truth.label`, every
   `risk.*`, `hold.*`, `investigation.*`, `enforcement.*` and `account.*` event, and
-  `dispute.final_decision` (component `dispute_stub`). It validates against `observability.Event`.
+  `dispute.final_decision` (component `dispute_agent`). It validates against `observability.Event`.
 - `sim_events.jsonl`: every decision, action and result, plus payments, disputes and compromises.
 - `summary.json`: actions by type and agent, model usage and cost, a payment truth × outcome table,
   freezes, disputes with validity and decision, jobs, a money-conservation check, and balances.
 
 ## MongoDB (`--db mongodb`)
 
-The risk service then uses its own MongoDB backend (`MONGODB_URI`; Atlas or a replica set). The
+The risk service then uses its own MongoDB backend (`RISK_MONGODB_URI`; Atlas or a replica set). The
 simulator writes to its own database, **`agentcircuit_sim`** by default, on the same cluster. It
-never writes to the risk team's `MONGODB_DATABASE` unless you name that database with
+never writes to the risk team's `RISK_MONGODB_DATABASE` unless you name that database with
 `--mongo-database` (or `SIM_MONGODB_DATABASE`). That database contains:
 
 - the risk service's collections (`accounts`, `payment_requests`, `transactions`, `decisions`,
@@ -180,7 +187,7 @@ milliseconds in memory.
    holds the payment on that signal alone. In a mock run of 1,000 actions, most legitimate
    payments ended `HELD` or `REJECTED` because of cycles.
 2. **Refunds cannot get through.** A refund from B back to A after A paid B is a 2-account cycle,
-   so dispute refunds are held (see `test_duplicate_fault_is_refunded_by_stub`). The service
+   so dispute refunds are held (see `test_dispute_request_schema_and_refund`). The service
    needs a reversal path.
 3. Event types `dispute.opened` and `sim.*` don't exist in `EventType`. That is why dispute filings
    and marketplace activity go to `sim_events.jsonl` rather than the shared log.

@@ -32,12 +32,12 @@ from langgraph.graph import END, START, StateGraph
 from agentcircuit.shared.model_provider import ModelError, ModelProvider
 from agentcircuit.shared.observability import Span, emit
 from agentcircuit.risk_payment import investigation as inv_store
-from agentcircuit.risk_payment.policy import POLICY_CATALOG
+from agentcircuit.risk_payment.policy import NO_POLICY, POLICY_CATALOG, policy_guide
 from agentcircuit.risk_payment.reports import validate_report
 from agentcircuit.risk_payment.tools.registry import ToolContext, ToolError, ToolRegistry
 
 def _catalog_lines() -> str:
-    return "\n".join(f"- {pid}: {text}" for pid, text in POLICY_CATALOG.items())
+    return policy_guide()
 
 
 SYSTEM_PROMPT = (
@@ -115,7 +115,9 @@ class Investigator:
         clock: Callable[[], datetime],
         wall: Callable[[], float] = time.time,
         user_description: str = "",
+        system_prompt: Optional[str] = None,
     ) -> None:
+        self.system_prompt = system_prompt or SYSTEM_PROMPT
         self.repository = repository
         self.model = model
         self.registry = registry
@@ -267,6 +269,8 @@ class Investigator:
                     "instruction": "Correct the previous report using only issued evidence and catalog policies. JSON only.",
                     "validation_errors": result.errors,
                     "valid_policy_ids": sorted(POLICY_CATALOG),
+                    "no_policy_value": NO_POLICY,
+                    "policy_rules": policy_guide(),
                     "issued_evidence_ids": sorted(issued),
                 }),
             }]
@@ -364,7 +368,7 @@ class Investigator:
             "attempt": attempt,
             "context": context,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": self.system_prompt},
                 {"role": "user", "content": json.dumps(context)},
             ],
             "pending_calls": [],

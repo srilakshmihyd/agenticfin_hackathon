@@ -8,11 +8,10 @@ It drives the real RiskPaymentService, worker and investigator with a simulated
 clock, then recomputes the headline checks from the audit log. Nothing here is a
 mock of the pipeline: only the model is the offline mock, and the data is made up.
 
-MongoDB is the default and needs MONGODB_URI and MONGODB_TEST_DATABASE in the environment (for
-example `set -a; . ./.env; set +a`). It writes under a unique run ID in the test
-database and deletes it afterwards. It refuses to run if MONGODB_TEST_DATABASE
-equals MONGODB_DATABASE. If MongoDB is not configured the demo stops with an
-error; it does not fall back to memory unless you pass --memory.
+MongoDB is the default and needs RISK_MONGODB_URI and RISK_MONGODB_DATABASE in the environment (for
+example `set -a; . ./.env; set +a`). It writes under a unique demo- run ID in
+RISK_MONGODB_DATABASE and deletes its own run afterwards. If MongoDB is not configured the
+demo stops with an error; it does not fall back to memory unless you pass --memory.
 """
 
 from __future__ import annotations
@@ -112,13 +111,10 @@ def make_repo(use_mongo: bool):
 
     if not use_mongo:
         return create_repository("memory"), None
-    test_db = os.environ.get("MONGODB_TEST_DATABASE")
-    if not test_db:
-        sys.exit("MongoDB is the default backend and needs MONGODB_TEST_DATABASE (or pass --memory)")
-    if test_db == os.environ.get("MONGODB_DATABASE"):
-        sys.exit("MONGODB_TEST_DATABASE must differ from MONGODB_DATABASE")
-    os.environ["MONGODB_DATABASE"] = test_db
-    return create_repository("mongodb"), test_db
+    db = os.environ.get("RISK_MONGODB_DATABASE")
+    if not db:
+        sys.exit("MongoDB is the default backend and needs RISK_MONGODB_DATABASE (or pass --memory)")
+    return create_repository("mongodb"), db
 
 
 def main() -> int:
@@ -136,10 +132,10 @@ def main() -> int:
     if args.memory and args.mongo:
         sys.exit("--memory and --mongo conflict")
     args.mongo = not args.memory
-    if args.model == "deepseek" and not os.environ.get("LLM_MODEL"):
-        sys.exit("--model deepseek needs LLM_MODEL in the environment")
-    if args.model == "dspy" and not (os.environ.get("DSPY_MODEL") or os.environ.get("LLM_MODEL")):
-        sys.exit("--model dspy needs DSPY_MODEL or LLM_MODEL in the environment")
+    if args.model == "deepseek" and not os.environ.get("RISK_LLM_MODEL"):
+        sys.exit("--model deepseek needs RISK_LLM_MODEL in the environment")
+    if args.model == "dspy" and not (os.environ.get("RISK_DSPY_MODEL") or os.environ.get("RISK_LLM_MODEL")):
+        sys.exit("--model dspy needs RISK_DSPY_MODEL or RISK_LLM_MODEL in the environment")
 
     if args.keep and not args.mongo:
         sys.exit("--keep only makes sense with MongoDB (not --memory)")
@@ -166,7 +162,7 @@ def main() -> int:
     else:
         investigator = Investigator(
             repository=repo,
-            model=LiteLLMProvider(os.environ["LLM_MODEL"], max_tokens=800) if args.model == "deepseek" else MockModelProvider(),
+            model=LiteLLMProvider(os.environ["RISK_LLM_MODEL"], max_tokens=800) if args.model == "deepseek" else MockModelProvider(),
             registry=registry, checkpointer=create_checkpointer("memory"), clock=clock,
             user_description=args.description,
         )
@@ -295,8 +291,8 @@ def main() -> int:
         for a in sorted(snap.get("accounts", []), key=lambda d: d["account_id"]):
             print(f"    {a['account_id']:<8} {money(a['balance_cents']):>12}  {a['account_status']}")
         if args.keep:
-            pointer.write_text(json.dumps({"run_id": run, "database": os.environ["MONGODB_DATABASE"]}))
-            print(f"  run {run} KEPT in MongoDB database {os.environ['MONGODB_DATABASE']} (UI reads it live)")
+            pointer.write_text(json.dumps({"run_id": run, "database": os.environ["RISK_MONGODB_DATABASE"]}))
+            print(f"  run {run} KEPT in MongoDB database {os.environ['RISK_MONGODB_DATABASE']} (UI reads it live)")
         snap_path = Path(str(log) + ".db.json")
         snap_path.write_text(json.dumps({"backend": repo.backend, "run_id": run, "collections": snap},
                                         indent=1, default=str))

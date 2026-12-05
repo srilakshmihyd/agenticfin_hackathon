@@ -9,7 +9,7 @@ DEPLOYMENT
 - At startup, run `hello`. If the deployment has neither setName nor
   msg=="isdbgrid", raise MONGODB_TRANSACTIONS_REQUIRED.
 - Any PyMongoError at startup becomes DATABASE_UNAVAILABLE.
-- Use MONGODB_URI and MONGODB_DATABASE. Treat the URI as a SecretStr. Never log
+- Use RISK_MONGODB_URI and RISK_MONGODB_DATABASE. Treat the URI as a SecretStr. Never log
   or print it, and never commit it.
 - Connect with tz_aware=True. Use a 15 s server selection timeout and a 10 s
   connect timeout, because Atlas cold starts are slow.
@@ -51,10 +51,10 @@ TRANSACTIONS AND THE RUN FENCE
   in-memory repository on a live-database failure.
 
 CHECKPOINTS (LangGraph)
-- CHECKPOINT_BACKEND=memory is the default and only works in one process.
-- CHECKPOINT_BACKEND=mongodb uses MongoDBSaver (the `persistence` extra) with
+- RISK_CHECKPOINT_BACKEND=memory is the default and only works in one process.
+- RISK_CHECKPOINT_BACKEND=mongodb uses MongoDBSaver (the `persistence` extra) with
   collections langgraph_checkpoints and langgraph_checkpoint_writes.
-- Set a TTL index through CHECKPOINT_TTL_SECONDS (default 604800, minimum 60).
+- Set a TTL index through RISK_CHECKPOINT_TTL_SECONDS (default 604800, minimum 60).
   Checkpoints hold raw model context, so they expire.
 - If the URI or the package is missing, raise MONGODB_NOT_CONFIGURED or
   CHECKPOINTER_UNAVAILABLE. Never switch to memory silently.

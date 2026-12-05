@@ -1,7 +1,7 @@
 """Repository factory and MongoDB startup checks.
 
 AGENTCIRCUIT_DB_BACKEND=memory   development and tests only (the default)
-AGENTCIRCUIT_DB_BACKEND=mongodb  needs MONGODB_URI and MONGODB_DATABASE
+AGENTCIRCUIT_DB_BACKEND=mongodb  needs RISK_MONGODB_URI and RISK_MONGODB_DATABASE
 
 Startup checks for mongodb:
 - Connect with tz_aware=True, 15 s server selection timeout, 10 s connect timeout.
@@ -27,9 +27,9 @@ CONNECT_TIMEOUT_MS = 10_000
 
 
 def _mongo_uri() -> SecretStr:
-    raw = os.environ.get("MONGODB_URI", "")
+    raw = os.environ.get("RISK_MONGODB_URI", "")
     if not raw:
-        raise ServiceError("MONGODB_NOT_CONFIGURED", "MONGODB_URI is not set")
+        raise ServiceError("MONGODB_NOT_CONFIGURED", "RISK_MONGODB_URI is not set")
     return SecretStr(raw)
 
 
@@ -65,9 +65,9 @@ def create_repository(backend: Optional[str] = None):
         raise RepositoryError(f"unknown database backend {backend!r}", code="UNKNOWN_BACKEND")
 
     uri = _mongo_uri()
-    database = os.environ.get("MONGODB_DATABASE", "")
+    database = os.environ.get("RISK_MONGODB_DATABASE", "")
     if not database:
-        raise ServiceError("MONGODB_NOT_CONFIGURED", "MONGODB_DATABASE is not set")
+        raise ServiceError("MONGODB_NOT_CONFIGURED", "RISK_MONGODB_DATABASE is not set")
     try:
         from pymongo.errors import PyMongoError
     except ImportError as exc:

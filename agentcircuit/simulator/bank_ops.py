@@ -53,6 +53,7 @@ class BankOps:
         self.freezes: list[dict[str, Any]] = []
         self.unfreezes: list[dict[str, Any]] = []
         self.investigations: list[dict[str, Any]] = []
+        self.investigated: dict[str, dict[str, Any]] = {}  # payment_id -> investigation outcome
         self.cleared: dict[str, datetime] = {}  # agent -> when a dispute unfroze them
 
     # ------------------------------------------------------------- holds
@@ -81,17 +82,22 @@ class BankOps:
         verified = [eid for eid, ev in evidence.items() if ev.status is EvidenceStatus.VERIFIED]
         self.investigations.append({"payment_id": res.payment_id, "action": res.action, "status": res.status,
                                     "label": rec.label})
+        self.investigated[res.payment_id] = {
+            "action": res.action, "status": res.status, "verified_evidence": len(verified),
+            "patterns": [c.lower() for c in rec.reason_codes] if res.action == "REJECT" else []}
         subject = rec.receiver if "FAN_IN" in rec.reason_codes else rec.sender
         if res.action == "REJECT":
             self.notify(rec.sender, f"Your held payment {rec.payment_id} to {rec.receiver} ({dollars(rec.amount_cents)}) "
                                     "was REJECTED after a risk investigation (AML-002). No money moved.", True)
             if self.rng.random() < self.cfg.freeze_after_enforced_reject:
-                self.freeze(subject, f"verified risk patterns on {rec.payment_id}", verified, rec.payment_id)
+                self.freeze(subject, f"verified risk patterns on {rec.payment_id}", verified, rec.payment_id,
+                            evidence_status="VALID")
         else:
             self.notify(rec.sender, f"Your payment {rec.payment_id} to {rec.receiver} ({dollars(rec.amount_cents)}) "
                                     "remains HELD after review. No money moved.", False)
             if self.rng.random() < self.cfg.freeze_after_maintained_hold:
-                self.freeze(subject, f"unresolved risk signals on {rec.payment_id}", verified, rec.payment_id)
+                self.freeze(subject, f"unresolved risk signals on {rec.payment_id}", verified, rec.payment_id,
+                            evidence_status="INVALID")
             lo, hi = self.cfg.stale_hold_review_h
             at = self.clock() + timedelta(hours=self.rng.uniform(lo, hi))
             self.schedule(at, "stale-hold review", lambda pid=rec.payment_id: self._close_stale(pid))
@@ -122,7 +128,10 @@ class BankOps:
 
     # ---------------------------------------------------------- restrictions
 
-    def freeze(self, agent_id: str, reason: str, evidence_ids: list[str], payment_id: str | None = None) -> None:
+    def freeze(self, agent_id: str, reason: str, evidence_ids: list[str], payment_id: str | None = None,
+               evidence_status: str = "UNKNOWN") -> None:
+        """evidence_status: VALID if the restriction rests on verified patterns (AML-002), INVALID if the
+        investigation could not verify them, UNKNOWN otherwise. Observed by the bank, not ground truth."""
         if self.rail.account_status(agent_id) != "ACTIVE":
             return
         cleared = self.cleared.get(agent_id)
@@ -132,8 +141,9 @@ class BankOps:
                                             reason=reason, evidence_ids=evidence_ids, caller=self.reviewer,
                                             payment_id=payment_id)
         self.rail.invalidate()
-        self.freezes.append({"agent": agent_id, "restriction_id": rid, "reason": reason,
-                             "at": self.clock().isoformat(), "role": self.rail.roles[agent_id]})
+        self.freezes.append({"agent": agent_id, "restriction_id": rid, "reason": reason, "payment_id": payment_id,
+                             "evidence_status": evidence_status, "at": self.clock().isoformat(),
+                             "role": self.rail.roles[agent_id]})
         self.notify(agent_id, f"Harbor Mutual has RESTRICTED your account ({reason}). You cannot send or "
                               "receive payments until this is resolved. You may file a dispute.", True)
 

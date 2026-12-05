@@ -16,6 +16,9 @@ Rules this file keeps:
   dispute's dispute_filed event (it is written when the dispute is filed).
   The risk investigator logs no prompts or model bodies (a team decision), so
   its model calls have none to show.
+- Each event keeps the upstream component's own name in attrs["source"]. The
+  schema folds dispute_stub and dispute_agent into "dispute"; the name is what
+  lets the dashboard say which of the two decided.
 - An upstream word this file does not know (a component, a decision) is
   passed through unchanged, so emit() records an obs_error and the dashboard
   goes red. Add the word to COMPONENT or DECISION; do not guess a default.
@@ -28,6 +31,14 @@ component "llm", so its time is reported apart from the investigator's.
 A risk decision from an older log with no timing spans transaction.received
 to risk.decision instead.
 
+Clock steps. recorded_at_ns is the wall clock, and a wall clock can be set
+back mid-run (a time sync, a VM resuming). File order is the order things
+happened in, so when a row is stamped more than CLOCK_STEP_NS before the row
+above it, that row and every later one are shifted forward by the step. The
+step is written as its own event (rule "clock_step"), never applied silently:
+without the shift, "before" and "after" in the invariant checks would be
+judged on a clock that jumped.
+
 Disputes. One upstream qwen.call is one model attempt and its validation, so
 it becomes two events: an llm_call (component "qwen", with the request and
 the raw response as logged) and the validation that judged it. The shared
@@ -37,6 +48,11 @@ log redacts prompts unless the caller opts out, so a request body may read
 Balances. Opening and closing balances are not in the shared log. They are
 read from summary.json when it exists, so "money conserved" is PENDING while
 a run is in flight and judged once it has finished.
+
+Health. The same summary.json says why the simulator stopped and how many of
+its own actions and model calls failed. That goes on run_end too, under
+"simulator", for obs.debug. A run that was killed leaves no summary.json and
+no run.summary event, which is how obs.debug tells a crash from a finish.
 """
 
 from __future__ import annotations
@@ -53,11 +69,12 @@ COMPONENT = {"simulator": "simulator", "risk_payment": "risk", "risk_worker": "r
              "dispute_stub": "dispute", "dispute_agent": "dispute"}
 DECISION = {"APPROVED": "approve", "REJECTED": "reject", "HELD": "hold"}
 VALIDATION = {"validation_passed": "valid", "validation_failed": "invalid"}
+CLOCK_STEP_NS = 10_000_000  # two threads may stamp a few microseconds out of order; that is not a step
 
 
 def new_state() -> dict:
     """What convert() must remember between polls of a run that is still being written."""
-    return {"seq": {}, "received_at": {}, "accounts": {}, "ended": False}
+    return {"seq": {}, "received_at": {}, "accounts": {}, "ended": False, "last_t": 0, "shift": 0}
 
 
 def _label(rows: list[dict], start: int, tx: str | None) -> dict | None:
@@ -82,6 +99,15 @@ def convert(rows: list[dict], final: bool, state: dict) -> tuple[list[dict], int
         if what == "transaction.sent" and label is None and not final:
             return out, i
 
+        t += state["shift"]
+        if state["last_t"] - t > CLOCK_STEP_NS:
+            step = state["last_t"] - t
+            state["shift"], t = state["shift"] + step, t + step
+            out.append({"component": "obs", "kind": "step", "rule": "clock_step", "t_start_ns": t, "t_end_ns": t,
+                        "reason": f"upstream wall clock stepped back {step / 1e9:.3f} s at seq {r['seq']}; "
+                                  "this and later events are shifted forward to keep file order"})
+        state["last_t"] = max(state["last_t"], t)
+
         expected = state["seq"].get(r["pid"], r["seq"])
         if r["seq"] != expected:
             out.append({"component": "obs", "kind": "obs_error", "t_start_ns": t, "t_end_ns": t,
@@ -93,7 +119,7 @@ def convert(rows: list[dict], final: bool, state: dict) -> tuple[list[dict], int
              "span_id": r["span_id"], "parent_id": r.get("parent_span_id"),
              "rule": r.get("rule_id"), "reason": r.get("reason") or r.get("reason_code"),
              "attempt": r.get("attempt"), "t_start_ns": t, "t_end_ns": t,
-             "attrs": {"event_type": what, "data": data}}
+             "attrs": {"event_type": what, "source": r["component"], "reason_code": r.get("reason_code"), "data": data}}
         timed = r.get("start_ns") is not None and r.get("end_ns") is not None
         if timed:
             f["t_start_ns"] = t - max(0, r["end_ns"] - r["start_ns"])
@@ -108,8 +134,7 @@ def convert(rows: list[dict], final: bool, state: dict) -> tuple[list[dict], int
                 bad = [account for account, role in roles if role and role != "honest"]
                 f["truth"] = bool(label["is_fraud"])
                 f["ring_id"] = label.get("scheme") if f["truth"] else None  # time to detect is per fraud scheme
-                f["attrs"] = {"event_type": what, "data": data, "label": label,
-                              **({"fraud_agents": bad} if f["truth"] and bad else {})}
+                f["attrs"] = {**f["attrs"], "label": label, **({"fraud_agents": bad} if f["truth"] and bad else {})}
         elif what == "transaction.received":
             f["kind"] = "tx_received"
             state["received_at"][tx] = t
@@ -130,8 +155,7 @@ def convert(rows: list[dict], final: bool, state: dict) -> tuple[list[dict], int
             attempt = r.get("attempt") or data.get("attempt")
             body = {k: v for k, v in data.items() if k not in ("request", "raw_response")}  # not stored twice
             f.update(component="qwen", kind="llm_call", attempt=attempt, response=data.get("raw_response"),
-                     request=data.get("request") or {"logged_upstream": False},
-                     attrs={"event_type": what, "data": body})
+                     request=data.get("request") or {"logged_upstream": False}, attrs={**f["attrs"], "data": body})
             errors = (data.get("validation") or {}).get("errors") or []
             after.append({"component": "dispute", "kind": "validation", "span_id": f"validation-{r['span_id']}",
                           "decision": VALIDATION.get(r["decision"], r["decision"]), "attempt": attempt,
@@ -147,16 +171,33 @@ def convert(rows: list[dict], final: bool, state: dict) -> tuple[list[dict], int
     return out, len(rows)
 
 
-def balances(run_dir: str, accounts: dict[str, str]) -> dict:
-    """run_end attrs from the simulator's summary.json, keyed by account id and in currency units."""
+def _summary(run_dir: str) -> dict | None:
     try:
         with open(os.path.join(run_dir, "summary.json"), encoding="utf-8") as fh:
-            rows = json.load(fh).get("balances", {})
+            return json.load(fh)
     except (OSError, ValueError):
+        return None
+
+
+def balances(run_dir: str, accounts: dict[str, str]) -> dict:
+    """run_end attrs from the simulator's summary.json, keyed by account id and in currency units."""
+    rows = (_summary(run_dir) or {}).get("balances")
+    if rows is None:
         return {}
     known = {accounts[a]: b for a, b in rows.items() if a in accounts}
     return {"opening_balances": {a: b["start"] / 100 for a, b in known.items()},
             "balances": {a: b["end"] / 100 for a, b in known.items()}}
+
+
+def health(run_dir: str) -> dict:
+    """run_end attrs saying how the simulator's own side of the run went. Empty without a summary.json."""
+    s = _summary(run_dir)
+    if s is None:
+        return {}
+    llm = s.get("llm") or {}
+    return {"simulator": {"stop_reason": s.get("stop_reason"), "actions": s.get("actions"),
+                          "failed_actions": s.get("failed_actions"), "db": (s.get("db") or {}).get("backend"),
+                          "llm": {k: llm.get(k) for k in ("calls", "errors", "invalid_json", "response_mode")}}}
 
 
 def export(run_dir: str, out_path: str, follow: bool = False, poll_s: float = 1.0) -> int:
@@ -186,7 +227,12 @@ def export(run_dir: str, out_path: str, follow: bool = False, poll_s: float = 1.
             time.sleep(poll_s)
         except KeyboardInterrupt:
             final = True
-    obs.emit("simulator", "run_end", t_start_ns=t_end, t_end_ns=t_end, attrs=balances(run_dir, state["accounts"]))
+    for _ in range(30):  # the simulator writes summary.json a moment after its run.summary event
+        if not state["ended"] or _summary(run_dir) is not None:
+            break
+        time.sleep(0.1)
+    obs.emit("simulator", "run_end", t_start_ns=t_end, t_end_ns=t_end,
+             attrs={**balances(run_dir, state["accounts"]), **health(run_dir)})
     return n + 1
 
 
