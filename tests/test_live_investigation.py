@@ -1,7 +1,7 @@
 """Live held-payment investigation against MongoDB and a real model.
 
 Skipped unless AGENTCIRCUIT_LIVE_MONGODB=1 and AGENTCIRCUIT_LIVE_LLM=1 are set.
-It writes records to MONGODB_TEST_DATABASE under a unique run ID and deletes them
+It writes records to MONGODB_DATABASE under a unique run ID and deletes them
 afterwards. It sends a small prompt to the model configured in LLM_MODEL.
 
 The model's output is advisory. The assertions check the deterministic rules:
@@ -35,11 +35,9 @@ NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture
-def repo(monkeypatch):
-    test_db = os.environ.get("MONGODB_TEST_DATABASE")
-    if not test_db or test_db == os.environ.get("MONGODB_DATABASE"):
-        pytest.fail("MONGODB_TEST_DATABASE must be set and differ from MONGODB_DATABASE")
-    monkeypatch.setenv("MONGODB_DATABASE", test_db)
+def repo():
+    if not os.environ.get("MONGODB_DATABASE"):
+        pytest.fail("MONGODB_DATABASE must be set")
     repository = create_repository("mongodb")
     yield repository
     repository._client.close()

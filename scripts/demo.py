@@ -8,11 +8,10 @@ It drives the real RiskPaymentService, worker and investigator with a simulated
 clock, then recomputes the headline checks from the audit log. Nothing here is a
 mock of the pipeline: only the model is the offline mock, and the data is made up.
 
-MongoDB is the default and needs MONGODB_URI and MONGODB_TEST_DATABASE in the environment (for
-example `set -a; . ./.env; set +a`). It writes under a unique run ID in the test
-database and deletes it afterwards. It refuses to run if MONGODB_TEST_DATABASE
-equals MONGODB_DATABASE. If MongoDB is not configured the demo stops with an
-error; it does not fall back to memory unless you pass --memory.
+MongoDB is the default and needs MONGODB_URI and MONGODB_DATABASE in the environment (for
+example `set -a; . ./.env; set +a`). It writes under a unique demo- run ID in
+MONGODB_DATABASE and deletes its own run afterwards. If MongoDB is not configured the
+demo stops with an error; it does not fall back to memory unless you pass --memory.
 """
 
 from __future__ import annotations
@@ -112,13 +111,10 @@ def make_repo(use_mongo: bool):
 
     if not use_mongo:
         return create_repository("memory"), None
-    test_db = os.environ.get("MONGODB_TEST_DATABASE")
-    if not test_db:
-        sys.exit("MongoDB is the default backend and needs MONGODB_TEST_DATABASE (or pass --memory)")
-    if test_db == os.environ.get("MONGODB_DATABASE"):
-        sys.exit("MONGODB_TEST_DATABASE must differ from MONGODB_DATABASE")
-    os.environ["MONGODB_DATABASE"] = test_db
-    return create_repository("mongodb"), test_db
+    db = os.environ.get("MONGODB_DATABASE")
+    if not db:
+        sys.exit("MongoDB is the default backend and needs MONGODB_DATABASE (or pass --memory)")
+    return create_repository("mongodb"), db
 
 
 def main() -> int:

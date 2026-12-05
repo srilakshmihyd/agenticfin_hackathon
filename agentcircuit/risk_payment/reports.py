@@ -21,7 +21,7 @@ from typing import Any, Callable, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agentcircuit.contracts import Evidence, EvidenceSource, EvidenceStatus
-from agentcircuit.risk_payment.policy import POLICY_CATALOG
+from agentcircuit.risk_payment.policy import NO_POLICY, POLICY_CATALOG, POLICY_EVIDENCE, policy_requirement
 
 MIN_VERIFIED_PATTERNS = 2
 
@@ -40,7 +40,7 @@ class InvestigationReport(BaseModel):
 
     summary: str = Field(max_length=2_000)
     findings: list[Finding] = Field(default_factory=list, max_length=20)
-    recommendation: Literal["MAINTAIN_HOLD", "REJECT"]
+    recommendation: Literal["MAINTAIN_HOLD", "REJECT", "NO_ACTION"]
 
 
 @dataclass
@@ -73,9 +73,18 @@ def validate_report(raw: Optional[str], issued: dict[str, Evidence]) -> ReportVa
         for ev_id in f.evidence_ids:
             if ev_id not in issued:
                 errors.append(f"finding {i} cites evidence that was not issued: {ev_id}")
+        if NO_POLICY in f.policy_ids:
+            if len(f.policy_ids) > 1:
+                errors.append(f"finding {i} combines {NO_POLICY} with policy IDs; use one or the other")
+            continue
+        tools = {issued[e].tool for e in f.evidence_ids if e in issued}
         for pid in f.policy_ids:
             if pid not in POLICY_CATALOG:
                 errors.append(f"finding {i} cites unknown policy: {pid}")
+            elif tools and not all(tools & group for group in POLICY_EVIDENCE[pid]):
+                errors.append(f"finding {i} cites {pid} but its evidence ({', '.join(sorted(tools))}) cannot "
+                              f"support it; {pid} needs evidence from {policy_requirement(pid)}. "
+                              f"Cite a policy that fits, or {NO_POLICY} if the finding only reports facts")
     return ReportValidation(report, errors)
 
 

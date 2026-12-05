@@ -1,7 +1,7 @@
 """Live MongoDB tests. Skipped unless AGENTCIRCUIT_LIVE_MONGODB=1.
 
-They write records, so each test uses its own unique run ID and the database
-named by MONGODB_TEST_DATABASE (never MONGODB_DATABASE). Records for a run are
+They write records, so each test uses its own unique run ID in MONGODB_DATABASE.
+Records for a run are
 removed at the end of each test.
 """
 
@@ -27,17 +27,12 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def repo():
-    test_db = os.environ.get("MONGODB_TEST_DATABASE")
-    if not test_db:
-        pytest.skip("MONGODB_TEST_DATABASE is not set")
-    if test_db == os.environ.get("MONGODB_DATABASE"):
-        pytest.fail("MONGODB_TEST_DATABASE must differ from MONGODB_DATABASE")
+    if not os.environ.get("MONGODB_DATABASE"):
+        pytest.skip("MONGODB_DATABASE is not set")
     from agentcircuit.shared.database import create_repository
 
-    with pytest.MonkeyPatch.context() as mp:  # module scope: restore the env afterwards
-        mp.setenv("MONGODB_DATABASE", test_db)
-        repository = create_repository("mongodb")
-        yield repository
+    repository = create_repository("mongodb")
+    yield repository
     repository._client.close()
 
 

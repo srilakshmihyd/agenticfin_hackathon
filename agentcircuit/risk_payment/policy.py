@@ -25,6 +25,44 @@ POLICY_CATALOG: dict[str, str] = {
     "REC-001": "Recovery requires evidence attesting to the current restriction.",
 }
 
+# A finding that only reports facts cites this instead of a policy. Never combined with policy IDs.
+NO_POLICY = "NONE"
+
+_AMOUNTS = frozenset({"get_payment", "search_transactions", "get_account_activity", "list_recent_payments"})
+_RISK = frozenset({"run_detectors", "get_payment", "search_events", "ml_fraud_score", "ml_similar_accounts",
+                   "public_name_lookup"})
+
+# Which evidence can support citing each policy. Each entry is a list of groups; the finding's
+# evidence must include a tool from EVERY group. Example: POL-004 needs the account's limit
+# (get_account) AND a payment amount; a transfer list alone cannot show a limit was exceeded.
+POLICY_EVIDENCE: dict[str, tuple[frozenset[str], ...]] = {
+    "POL-001": (frozenset({"get_account"}),),
+    "POL-002": (frozenset({"get_account"}),),
+    "POL-003": (frozenset({"get_account", "get_payment"}),),
+    "POL-004": (frozenset({"get_account"}), _AMOUNTS),
+    "POL-005": (frozenset({"get_account"}), frozenset({"search_transactions", "get_account_activity"})),
+    "AML-001": (_RISK,),
+    "AML-002": (frozenset({"run_detectors"}),),
+    "AML-003": (frozenset({"get_account", "get_run_overview", "search_events"}),),
+    "REC-001": (frozenset({"get_account", "search_events", "reviewer_attestation"}),),
+}
+assert set(POLICY_EVIDENCE) == set(POLICY_CATALOG), "every policy needs an evidence rule"
+
+
+def policy_requirement(pid: str) -> str:
+    groups = POLICY_EVIDENCE[pid]
+    return " AND ".join("one of " + ", ".join(sorted(g)) if len(g) > 1 else next(iter(g)) for g in groups)
+
+
+def policy_guide() -> str:
+    """Prompt text: each policy with what it means and which evidence can support citing it."""
+    lines = [f"- {pid}: {text} Cite only with evidence from: {policy_requirement(pid)}."
+             for pid, text in POLICY_CATALOG.items()]
+    lines.append(f"- {NO_POLICY}: the finding only reports facts and no policy applies. "
+                 f"Use it alone, never together with policy IDs.")
+    return "\n".join(lines)
+
+
 DEFAULT_PER_PAYMENT_LIMIT_CENTS = 1_000_000  # 10,000.00
 DEFAULT_DAILY_LIMIT_CENTS = 2_500_000  # 25,000.00
 

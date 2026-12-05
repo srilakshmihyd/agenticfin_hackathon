@@ -125,6 +125,7 @@ class EvidenceSource(str, Enum):
     ML = "ML"  # advisory model output
     EXTERNAL = "EXTERNAL"  # public research
     REVIEWER = "REVIEWER"  # attested by a human reviewer
+    MEMORY = "MEMORY"  # recalled from shared memory (Cognee); derived text, advisory
 
 
 class EvidenceStatus(str, Enum):
@@ -265,8 +266,8 @@ class Evidence(StrictModel):
 
     @model_validator(mode="after")
     def _advisory_is_unverified(self) -> "Evidence":
-        if self.source in (EvidenceSource.ML, EvidenceSource.EXTERNAL) and (
+        if self.source in (EvidenceSource.ML, EvidenceSource.EXTERNAL, EvidenceSource.MEMORY) and (
             self.status is not EvidenceStatus.UNVERIFIED
         ):
-            raise ValueError("ML and external evidence must be UNVERIFIED")
+            raise ValueError("ML, external and memory evidence must be UNVERIFIED")
         return self

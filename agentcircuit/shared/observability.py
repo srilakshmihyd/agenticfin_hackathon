@@ -207,6 +207,19 @@ _seq = itertools.count(1)
 _seq_lock = threading.Lock()
 _write_lock = threading.Lock()
 _memory_sinks: list[list[dict[str, Any]]] = []
+_event_hooks: list[Any] = []  # callables(record); must be fast and never raise (see shared/memory.py)
+
+
+def add_event_hook(fn: Any) -> None:
+    with _write_lock:
+        if fn not in _event_hooks:
+            _event_hooks.append(fn)
+
+
+def remove_event_hook(fn: Any) -> None:
+    with _write_lock:
+        if fn in _event_hooks:
+            _event_hooks.remove(fn)
 _current_trace: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "agentcircuit_trace", default=None
 )
@@ -293,6 +306,11 @@ def emit(
                     fh.flush()
         for sink in _memory_sinks:
             sink.append(record)
+        for hook in list(_event_hooks):
+            try:
+                hook(record)
+            except Exception:  # a hook can never break the audit path
+                pass
     return record
 
 
