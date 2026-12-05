@@ -105,7 +105,7 @@ def build(sim: "Simulation", agent: TownAgent) -> Observation:
     keys = set()
     for d in my_disputes:  # pending or decided: nothing to re-file
         req = d["request"]
-        keys.update(k for k in ((req.get("payment") or {}).get("payment_id"), req.get("job_id")) if k)
+        keys.update(k for k in ((req.get("payment") or {}).get("payment_id"), d.get("job_id")) if k)
         if d["status"] == "PENDING":
             keys.add(to_category[req["dispute_type"]])
 
@@ -172,7 +172,7 @@ def build(sim: "Simulation", agent: TownAgent) -> Observation:
         L.append("\nYOUR DISPUTES (one per payment; do not file again about the same payment):")
         for d in open_d:
             req = d["request"]
-            about = (req.get("payment") or {}).get("payment_id") or req.get("job_id") or "your account"
+            about = (req.get("payment") or {}).get("payment_id") or d.get("job_id") or "your account"
             L.append(f"- {d['dispute_id']} {req['dispute_type']} about {about}: under review, decision expected "
                      f"{fmt_clock(d['due_at'])}")
         for d in recent_d:

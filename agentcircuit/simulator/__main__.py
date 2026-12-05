@@ -59,7 +59,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--laundering", choices=["obvious", "subtle"], default="obvious",
                     help="obvious: laundering steps minutes apart with round amounts; subtle: hours apart")
     ap.add_argument("--dirty-share", type=float, default=0.22, help="target share of dirty payments")
-    ap.add_argument("--dispute-latency", type=float, default=20.0, help="real seconds the stub dispute desk takes")
+    ap.add_argument("--disputes", choices=["agent", "agent-offline"], default="agent",
+                    help="dispute team's agent: live (Qwen + Cognee) or its offline mode")
     ap.add_argument("--temperature", type=float, default=0.8)
     ap.add_argument("--reasoning-effort", default="low", help="OpenRouter reasoning effort (low|medium|high); 'none' to omit")
     ap.add_argument("--db", choices=["memory", "mongodb"], default="memory",
@@ -91,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
                     fault_scale=args.fault_scale, compromises_per_day=args.compromises_per_day,
                     verbose=not args.quiet, db=args.db, mongo_database=args.mongo_database,
                     laundering_style=args.laundering, dirty_share=args.dirty_share,
-                    dispute_latency_s=args.dispute_latency)
+                    disputes=args.disputes)
     try:
         sim = Simulation(cfg, policy)
     except Exception as exc:  # bad URI, standalone server, reused run id; the URI itself is never printed

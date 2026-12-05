@@ -34,7 +34,7 @@ from agentcircuit.simulator.actions import Action, AgentDecision
 from agentcircuit.simulator.bank_ops import BankOps, BankOpsConfig
 from agentcircuit.simulator.crime import CrimeConfig, CrimeEngine, ScriptedCriminalPolicy
 from agentcircuit.simulator.disputes import (
-    DISPUTE_TYPES, DisputeBackend, StubDisputeResolver, due_after, validate_response)
+    DISPUTE_TYPES, DisputeAgentBackend, DisputeBackend, due_after, validate_response)
 from agentcircuit.simulator.market import ActionError, Market
 from agentcircuit.simulator.personas import ALL_AGENTS, MULES, Notice, TownAgent
 from agentcircuit.simulator.policies import Policy
@@ -70,8 +70,8 @@ class SimConfig:
     max_checkins_per_day: int = 5  # per agent; keeps 1,000 actions spread over the whole weekend
     laundering_style: str = "obvious"  # obvious | subtle
     dirty_share: float = 0.22  # target share of dirty payments
-    dispute_latency_s: float = 20.0  # real seconds the stub dispute desk takes per decision
-    dispute_timeout_s: float = 180.0
+    dispute_timeout_s: float = 300.0
+    disputes: str = "agent"  # dispute team's agent: agent (live Qwen + Cognee) | agent-offline (their offline mode)
     purchases_per_day: int = 3  # everyday retail purchases per honest resident (0 = off)
     auto_pay_on_delivery: bool = True  # buyer pays what is owed automatically when work is delivered
     verbose: bool = True
@@ -136,7 +136,11 @@ class Simulation:
         self.bank = BankOps(service=self.service, repo=self.repo, run_id=cfg.run_id, clock=lambda: self.now,
                             rng=self.rng, rail=self.rail, notify=self.notify, schedule=self.schedule,
                             cfg=BankOpsConfig())
-        self.dispute_backend: DisputeBackend = dispute_backend or StubDisputeResolver(self, cfg.dispute_latency_s)
+        if dispute_backend is None:
+            if cfg.disputes not in ("agent", "agent-offline"):
+                raise ValueError(f"unknown disputes mode {cfg.disputes!r}; use agent or agent-offline")
+            dispute_backend = DisputeAgentBackend(live=cfg.disputes == "agent")
+        self.dispute_backend: DisputeBackend = dispute_backend
         self.disputes: dict[str, dict[str, Any]] = {}  # dispute_id -> record (request, response, status, truth, ...)
         self._dispute_tasks: dict[str, asyncio.Task] = {}
         self.crime = CrimeEngine(self, self.rng, CrimeConfig(style=cfg.laundering_style, dirty_share=cfg.dirty_share))
@@ -514,8 +518,15 @@ class Simulation:
             if job is None or me not in (job.buyer, job.provider):
                 raise ActionError(f"{a.ref} is not one of your jobs")
         job_id = job.job_id if job else (rec.job_id if rec else None)
-        if a.dispute_category == "service_not_delivered" and not job_id:
-            raise ActionError("service_not_delivered disputes need the job id in `ref`")
+        if a.dispute_category == "service_not_delivered":
+            if not job_id:
+                raise ActionError("service_not_delivered disputes need the job id in `ref`")
+            if rec is None:  # the dispute schema needs a payment: cite what the buyer paid for this job
+                paid = [self.rail.payments[p] for p in self.market.jobs[job_id].payment_ids]
+                paid = [p for p in paid if p.sender == me and p.decision == "APPROVED"]
+                if not paid:
+                    raise ActionError(f"nothing was paid on {job_id}, so there is nothing to dispute")
+                rec = paid[-1]
         if a.dispute_category == "account_falsely_frozen" and self.rail.account_status(me) != "RESTRICTED":
             raise ActionError("your account is not frozen")
 
@@ -540,7 +551,7 @@ class Simulation:
         due = self.now + due_after(self.rng)
         record = {"dispute_id": dispute_id, "run_id": self.cfg.run_id, "key": key, "status": "PENDING",
                   "complainants": [me], "co_complaints": [], "request": request, "response": None,
-                  "decided_by": self.dispute_backend.name, "filed_at": self.now.isoformat(), "due_at": due,
+                  "job_id": job_id, "decided_by": self.dispute_backend.name, "filed_at": self.now.isoformat(), "due_at": due,
                   "decided_at": None, "applied": [], "ground_truth": truth}
         self.disputes[dispute_id] = record
         self.market.rep(me).disputes_filed += 1
@@ -594,14 +605,73 @@ class Simulation:
         st = self.standing(me)
         ev("account_history", f"{agent.name}: {st['jobs_completed']} jobs completed for others, "
                               f"{st['jobs_bought']} bought, {st['upheld_against']} upheld complaints")
-        return {
+        request = {
             "dispute_id": dispute_id, "run_id": self.cfg.run_id, "filed_at": self.now.isoformat(),
             "complainant_id": agent.account_id, "dispute_type": DISPUTE_TYPES[a.dispute_category],
-            "complaint": a.dispute_description, "payment": payment, "job_id": job_id,
+            "complaint": a.dispute_description, "payment": payment,
             "account": {"account_id": agent.account_id, "status": status,
-                        "restriction_reason": restriction["reason"] if restriction else None},
+                        "restriction_reason": restriction["reason"] if restriction else "",
+                        "restriction_evidence_status": restriction.get("evidence_status", "UNKNOWN") if restriction else "UNKNOWN"},
             "evidence": evidence,
         }
+        # Structured facts the dispute agent's decision engine reads. All are things the bank
+        # observes (reconciliation, device/session, its own investigation, the job record),
+        # never the simulator's ground-truth labels.
+        if rec is not None:
+            request["ledger"] = self._ledger_facts(rec, job)
+            request["risk"] = self._risk_facts(rec)
+        if job is not None:
+            request["delivery"] = self._delivery_facts(job)
+        for block, kind in (("ledger", "ledger_check"), ("risk", "risk_review"), ("delivery", "delivery_record")):
+            if block in request and request[block].get("detail"):
+                ev(kind, request[block]["detail"])
+        return request
+
+    def _ledger_facts(self, rec: PaymentRecord, job: Any) -> dict[str, Any]:
+        issues = [f"possible duplicate: {d} has the same sender, receiver and amount within 30 minutes"
+                  for d in self.duplicates_of(rec.payment_id)]
+        if job is not None and rec.sender == job.buyer and rec.receiver != job.provider:
+            issues.append(f"payment for {job.job_id} went to {self.rail.accounts[rec.receiver]} instead of the "
+                          f"provider {self.rail.accounts[job.provider]}")
+        if job is not None and job.paid_cents > job.price_cents:
+            issues.append(f"buyer paid {dollars(job.paid_cents)} against an agreed price of {dollars(job.price_cents)}")
+        if rec.hidden_from_receiver:
+            issues.append("credit posted to the receiver but the receiver's notification failed")
+        if rec.initiated_by == "attacker":  # device/session signals the bank holds for every payment
+            authorization, how = "UNAUTHORIZED", "initiated from an unrecognised device and location; payee never paid before"
+        else:
+            authorization, how = "AUTHORIZED", "initiated from the account holder's usual device and session"
+        status = "CONFIRMED_ERROR" if issues else "MATCH"
+        return {"status": status, "authorization": authorization, "identity_verified": True, "issues": issues,
+                "detail": f"reconciliation {status}" + (f" ({'; '.join(issues)})" if issues else "") + f"; {how}"}
+
+    def _risk_facts(self, rec: PaymentRecord) -> dict[str, Any]:
+        inv = self.bank.investigated.get(rec.payment_id)
+        score = min(1.0, max(0.0, float(rec.risk_score or 0.0)))
+        codes = ", ".join(rec.reason_codes) or "none"
+        if rec.decision == "APPROVED" and not rec.investigation_id:
+            return {"assessment_status": "VALID", "risk_score": score, "verified_patterns": [],
+                    "detail": f"approved at submission (score {score:.2f})"}
+        if inv is None:
+            return {"assessment_status": "INCOMPLETE", "risk_score": score, "verified_patterns": [],
+                    "detail": f"held ({codes}); investigation not finished"}
+        if inv["action"] == "REJECT":
+            return {"assessment_status": "VALID", "risk_score": score, "verified_patterns": inv["patterns"],
+                    "detail": f"investigation verified the risk patterns ({codes}) and rejected the payment"}
+        return {"assessment_status": "INVALID", "risk_score": score, "verified_patterns": [],
+                "detail": f"held for {codes}, but the investigation could not verify the patterns"}
+
+    def _delivery_facts(self, job: Any) -> dict[str, Any]:
+        if job.status in ("delivered", "completed"):
+            status = "DELIVERED"
+        elif job.status == "accepted" and self.now > job.ready_at:
+            status = "NOT_DELIVERED"
+        else:
+            status = "INCOMPLETE"
+        when = f", delivered {job.delivered_at:%a %H:%M}" if job.delivered_at else ""
+        return {"status": status, "evidence_verified": status != "INCOMPLETE", "promised_by": job.ready_at.isoformat(),
+                "delivered_at": job.delivered_at.isoformat() if job.delivered_at else None,
+                "detail": f"{job.job_id} \"{job.service}\" promised by {job.ready_at:%a %H:%M}, status {job.status}{when}"}
 
     def _dispute_truth(self, cat: str, agent: TownAgent, rec: Optional[PaymentRecord], job_id: Optional[str]) -> dict[str, Any]:
         job = self.market.jobs.get(job_id) if job_id else None
@@ -647,7 +717,7 @@ class Simulation:
         req = record["request"]
         record.update(status="DECIDED", response=resp, decided_at=self.now.isoformat())
         pay = self.rail.payments.get(req["payment"]["payment_id"]) if req.get("payment") else None
-        job = self.market.jobs.get(req["job_id"]) if req.get("job_id") else None
+        job = self.market.jobs.get(record["job_id"]) if record.get("job_id") else None
         claimant = record["complainants"][0]
         applied: list[str] = []
         if resp["decision"] == "APPROVE":
@@ -794,7 +864,7 @@ class Simulation:
             req, resp, t = d["request"], d.get("response") or {}, d["ground_truth"]
             disputes.append({"id": d["dispute_id"], "complainants": d["complainants"], "role": t.get("claimant_role"),
                              "type": req["dispute_type"], "payment_id": (req.get("payment") or {}).get("payment_id"),
-                             "job_id": req.get("job_id"), "claim_valid": t.get("claim_valid"),
+                             "job_id": d.get("job_id"), "claim_valid": t.get("claim_valid"),
                              "status": d["status"], "decision": resp.get("decision"), "reason": resp.get("reason", ""),
                              "applied": d.get("applied", [])})
         end_money = self.rail.total_money()

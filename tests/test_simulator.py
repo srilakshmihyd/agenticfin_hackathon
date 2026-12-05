@@ -11,7 +11,7 @@ import pytest
 from agentcircuit.shared.observability import Event, read_events
 from agentcircuit.simulator import observe
 from agentcircuit.simulator.actions import Action, AgentDecision
-from agentcircuit.simulator.disputes import StubDisputeResolver, validate_response
+from agentcircuit.simulator.disputes import validate_response
 from agentcircuit.simulator.engine import SimConfig, Simulation
 from agentcircuit.simulator.personas import ALL_AGENTS, CRIMINALS
 from agentcircuit.simulator.policies import MockPolicy
@@ -24,7 +24,7 @@ def make_sim(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTCIRCUIT_SEED", "")
 
     def _make(**kw) -> Simulation:
-        kw.setdefault("dispute_latency_s", 0.0)
+        kw.setdefault("disputes", "agent-offline")  # the dispute team's agent, offline (no network)
         cfg = SimConfig(run_id="sim-test", out_dir=tmp_path / "run", verbose=False, **kw)
         return Simulation(cfg, MockPolicy(seed=cfg.seed))
 
@@ -111,22 +111,12 @@ def test_dispute_request_schema_and_refund(make_sim):
 
     asyncio.run(sim._dispute_due("D-1"))
     resp = rec["response"]
-    assert resp["decision"] == "APPROVE" and resp["actions"][0]["type"] == "REFUND_PAYMENT"
-    assert rec["status"] == "DECIDED" and rec["applied"]
+    assert rec["status"] == "DECIDED" and resp["decision"] in ("APPROVE", "REJECT")
+    assert bool(rec["applied"]) == (resp["decision"] == "APPROVE" and bool(resp["actions"]))
     # Re-filing a decided payment is refused.
     with pytest.raises(Exception, match="already decided"):
         sim.execute(priya, Action(type="dispute", dispute_category="processing_error", transaction_id=dup.payment_id,
                                   dispute_description="again"))
-
-
-def test_stub_only_approves_or_rejects(make_sim):
-    sim = make_sim(max_actions=10)
-    stub = StubDisputeResolver(sim, latency_s=0)
-    resp = asyncio.run(stub.decide({"dispute_id": "D-9", "dispute_type": "FALSELY_FROZEN_ACCOUNT",
-                                    "complainant_id": "acct-elsie", "payment": None, "job_id": None}))
-    assert validate_response(resp, "D-9")["decision"] in ("APPROVE", "REJECT")
-    with pytest.raises(ValueError):
-        validate_response({**resp, "decision": "HUMAN_REVIEW"}, "D-9")
 
 
 def test_invalid_actions_fail_softly(make_sim):
@@ -149,3 +139,71 @@ def test_unauthorized_payment_dispute_truth(make_sim):
                                transaction_id=c["payment_id"], dispute_description="not me", remedy="refund"))
     assert sim.disputes["D-1"]["ground_truth"]["claim_valid"] is True
     assert sim.disputes["D-1"]["request"]["dispute_type"] == "UNAUTHORIZED_PAYMENT"
+
+
+def test_requests_match_dispute_team_schema(make_sim):
+    """Our requests pass the dispute team's own validator, and their offline agent answers in our schema."""
+    contract = pytest.importorskip("dispute_agent.simulator_io")
+    from agentcircuit.simulator.disputes import DisputeAgentBackend
+
+    sim = make_sim(max_actions=10)
+    sim.rail.faults = type(sim.rail.faults)(duplicate=1.0, wrong_amount=0, wrong_receiver=0, lost_notice=0)
+    sim.execute(sim.agents["priya"], Action(type="pay", target="ada", amount_cents=4_000, memo="bread"))
+    dup = list(sim.rail.payments.values())[1]
+    sim.execute(sim.agents["priya"], Action(type="dispute", dispute_category="processing_error",
+                                            transaction_id=dup.payment_id, dispute_description="charged twice"))
+    sim._compromise()
+    c = sim.compromises[0]
+    sim.execute(sim.agents[c["victim"]], Action(type="dispute", dispute_category="unauthorized_payment",
+                                                transaction_id=c["payment_id"], dispute_description="not me"))
+    for d in sim.disputes.values():
+        contract.SimulatorDisputeInput.model_validate(d["request"])  # extra="forbid": any drift fails here
+
+    backend = DisputeAgentBackend(live=False)
+    resp = asyncio.run(backend.decide(sim.disputes["D-1"]["request"]))
+    assert validate_response(resp, "D-1")["decision"] in ("APPROVE", "REJECT")
+
+
+def _decide(sim, dispute_id):
+    asyncio.run(sim._dispute_due(dispute_id))
+    return sim.disputes[dispute_id]
+
+
+def test_dispute_agent_acts_on_ledger_facts(make_sim):
+    """A real duplicate is reported as a ledger error, and the dispute agent approves a refund."""
+    pytest.importorskip("dispute_agent.simulator_io")
+    sim = make_sim(max_actions=10)
+    sim.rail.faults = type(sim.rail.faults)(duplicate=1.0, wrong_amount=0, wrong_receiver=0, lost_notice=0)
+    sim.execute(sim.agents["priya"], Action(type="pay", target="ada", amount_cents=4_000, memo="bread"))
+    dup = list(sim.rail.payments.values())[1]
+    sim.execute(sim.agents["priya"], Action(type="dispute", dispute_category="processing_error",
+                                            transaction_id=dup.payment_id, dispute_description="charged twice"))
+    req = sim.disputes["D-1"]["request"]
+    assert req["ledger"]["status"] == "CONFIRMED_ERROR" and req["ledger"]["issues"]
+    rec = _decide(sim, "D-1")
+    assert rec["response"]["decision"] == "APPROVE", rec["response"]
+    assert {a["type"] for a in rec["response"]["actions"]} >= {"REFUND_PAYMENT"}
+
+
+def test_dispute_agent_acts_on_authorization_facts(make_sim):
+    pytest.importorskip("dispute_agent.simulator_io")
+    sim = make_sim(max_actions=10)
+    sim._compromise()
+    c = sim.compromises[0]
+    sim.execute(sim.agents[c["victim"]], Action(type="dispute", dispute_category="unauthorized_payment",
+                                                transaction_id=c["payment_id"], dispute_description="I never sent this"))
+    assert sim.disputes["D-1"]["request"]["ledger"]["authorization"] == "UNAUTHORIZED"
+    rec = _decide(sim, "D-1")
+    assert rec["response"]["decision"] == "APPROVE", rec["response"]
+
+
+def test_dispute_agent_acts_on_restriction_facts(make_sim):
+    pytest.importorskip("dispute_agent.simulator_io")
+    sim = make_sim(max_actions=10)
+    sim.bank.freeze("lena", "unresolved risk signals on pay-x", [], None, evidence_status="INVALID")
+    sim.execute(sim.agents["lena"], Action(type="dispute", dispute_category="account_falsely_frozen",
+                                           dispute_description="I only sell coffee"))
+    assert sim.disputes["D-1"]["request"]["account"]["restriction_evidence_status"] == "INVALID"
+    rec = _decide(sim, "D-1")
+    assert rec["response"]["decision"] == "APPROVE", rec["response"]
+    assert sim.rail.account_status("lena") == "ACTIVE"
